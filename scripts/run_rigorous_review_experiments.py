@@ -1,4 +1,6 @@
-import os
+"""Rerun legacy feature controls under reports/experiments/legacy_review."""
+
+from pathlib import Path
 import numpy as np
 import pandas as pd
 import matplotlib.pyplot as plt
@@ -9,7 +11,10 @@ from sklearn.metrics import (
     precision_score, recall_score, confusion_matrix, classification_report
 )
 
-df = pd.read_csv('data/sram_fault_dataset.csv')
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+OUTPUT_DIR = PROJECT_ROOT / "reports" / "experiments" / "legacy_review"
+
+df = pd.read_csv(PROJECT_ROOT / "data" / "sram_fault_dataset.csv")
 print(f"Loaded dataset: {len(df)} rows across {df['corner_id'].nunique()} corners.")
 
 corners = df['corner_id'].unique()
@@ -123,11 +128,11 @@ res_ratio5 = run_loco(ratio_5, df_ablation)
 print(f"Matched Ratio (5): Acc={res_ratio5['accuracy']*100:.2f}%, Min={res_ratio5['corner_min']*100:.2f}%, Max={res_ratio5['corner_max']*100:.2f}%")
 
 # -------------------------------------------------------------
-# 3. CLEAN SUBSET EVALUATION (1,284 converged samples with NO timeouts)
+# 3. SUBSET EVALUATION ON ROWS MARKED CONVERGED
 # -------------------------------------------------------------
 df_clean = df[df['converged'] == 1].copy()
 res_clean = run_loco(parametric_only_cols, df_clean)
-print(f"\n--- Clean Subset (1284 rows, Parametric-Only): Acc={res_clean['accuracy']*100:.2f}%, BalAcc={res_clean['balanced_accuracy']*100:.2f}%, Macro-F1={res_clean['macro_f1']*100:.2f}% ---")
+print(f"\n--- Rows marked converged ({len(df_clean):,}, Parametric-Only): Acc={res_clean['accuracy']*100:.2f}%, BalAcc={res_clean['balanced_accuracy']*100:.2f}%, Macro-F1={res_clean['macro_f1']*100:.2f}% ---")
 
 # -------------------------------------------------------------
 # 4. PER-CLASS METRICS AND CONFUSION MATRIX
@@ -151,11 +156,11 @@ plt.xlabel('Predicted Fault Class', fontsize=11)
 plt.ylabel('Ground Truth Physical Class', fontsize=11)
 plt.tight_layout()
 
-os.makedirs('reports/figures', exist_ok=True)
-cm_fig_path = 'reports/figures/fig5_confusion_matrix.png'
+OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+cm_fig_path = OUTPUT_DIR / "fig5_confusion_matrix.png"
 plt.savefig(cm_fig_path, dpi=300)
-plt.savefig('fig5_confusion_matrix.png', dpi=300)
-print(f"Saved confusion matrix figure to {cm_fig_path} and root fig5_confusion_matrix.png")
+plt.close()
+print(f"Saved confusion matrix figure to {cm_fig_path}")
 
 # Save summary CSV
 summary_df = pd.DataFrame([
@@ -167,5 +172,6 @@ summary_df = pd.DataFrame([
     {'Experiment': 'Parametric-Only (8 Features, No Flags)', 'Accuracy': res_param['accuracy'], 'Balanced_Acc': res_param['balanced_accuracy'], 'Macro_F1': res_param['macro_f1'], 'Worst_Corner': res_param['corner_min']},
     {'Experiment': 'Clean Subset (Parametric-Only)', 'Accuracy': res_clean['accuracy'], 'Balanced_Acc': res_clean['balanced_accuracy'], 'Macro_F1': res_clean['macro_f1'], 'Worst_Corner': res_clean['corner_min']},
 ])
-summary_df.to_csv('reports/final_results/controlled_ablation_summary.csv', index=False)
-print("Saved controlled ablation summary to reports/final_results/controlled_ablation_summary.csv")
+summary_path = OUTPUT_DIR / "controlled_ablation_summary.csv"
+summary_df.to_csv(summary_path, index=False)
+print(f"Saved controlled ablation summary to {summary_path}")

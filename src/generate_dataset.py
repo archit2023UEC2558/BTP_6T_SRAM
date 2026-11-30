@@ -60,6 +60,7 @@ HEALTHY_CORE_PATH = PROJECT_ROOT / "circuits" / "core" / "cell_core_healthy.net"
 CONFIG_PATH = PROJECT_ROOT / "config.yaml"
 DATA_DIR = PROJECT_ROOT / "data"
 LOGS_DIR = PROJECT_ROOT / "logs"
+MASTER_CSV = DATA_DIR / "sram_fault_dataset.csv"
 
 OPERATIONS = ("hold", "write", "write_0", "read", "read_0", "snm_hold", "snm_read")
 
@@ -272,6 +273,9 @@ def simulate_reference_cells(
     max_workers: int = 8,
     healthy_core_path: Optional[str] = None,
     process_corner_name: str = "TT",
+    flags_dir: Path = LOGS_DIR,
+    *,
+    prune_raw: bool = True,
 ) -> Dict[Tuple[float, float], Dict[str, float]]:
     """
     Simulate a healthy reference cell at each PVT corner and extract reference metrics
@@ -309,7 +313,7 @@ def simulate_reference_cells(
             all_tbs.append(tb_file)
             tb_map[c_key][op] = tb_file
 
-    flags_csv = str(LOGS_DIR / f"ref_sim_flags_{process_corner_name}.csv")
+    flags_csv = str(flags_dir / f"ref_sim_flags_{process_corner_name}.csv")
     df_runs = run_batch(all_tbs, str(ref_raw_dir), str(ref_log_dir), flags_csv, max_workers=max_workers)
     run_lookup = {r["net_path"]: r for _, r in df_runs.iterrows()}
 
@@ -354,9 +358,68 @@ def simulate_reference_cells(
               f"SNM_H={ref_metrics[c_key]['snm_hold_ref_v']:.3f}V, "
               f"SNM_R={ref_metrics[c_key]['snm_read_ref_v']:.3f}V")
 
-    # Clean up reference .raw files
-    prune_raw_files(raw_files_to_prune)
+    if prune_raw:
+        prune_raw_files(raw_files_to_prune)
     return ref_metrics
+
+
+def dataset_output_paths(
+    output_csv: Optional[str], *, scope: str, overwrite_master: bool
+) -> Tuple[Path, Path, Path]:
+    """Resolve the three dataset outputs before starting any simulations."""
+    if output_csv is not None:
+        output = Path(output_csv)
+    elif scope == "full":
+        output = MASTER_CSV
+    else:
+        output = DATA_DIR / "pilot_batch" / f"sram_fault_dataset_{scope}.csv"
+
+    output = output.resolve()
+    if output.suffix.lower() != ".csv":
+        raise ValueError("Dataset output must be a .csv file.")
+    paths = (
+        output,
+        output.with_stem(f"{output.stem}_indist").resolve(),
+        output.with_stem(f"{output.stem}_ood").resolve(),
+    )
+    master = MASTER_CSV.resolve()
+    canonical_paths = {
+        master,
+        MASTER_CSV.with_stem("sram_fault_dataset_indist").resolve(),
+        MASTER_CSV.with_stem("sram_fault_dataset_ood").resolve(),
+    }
+    if canonical_paths.intersection(paths):
+        if output != master or scope != "full":
+            raise ValueError("Use a separate --output-csv for partial runs and split files.")
+        if not overwrite_master and any(path.exists() for path in canonical_paths):
+            raise ValueError(
+                "The benchmark CSVs already exist. Choose --output-csv for a separate dataset "
+                "or pass --overwrite-master for an intentional full-grid replacement."
+            )
+
+    manuscript_dirs = (
+        PROJECT_ROOT / "INDIACom-2027",
+        PROJECT_ROOT / "Overleaf_Upload_Package",
+    )
+    benchmark_reports = {
+        (PROJECT_ROOT / "reports" / "final_results" / name).resolve()
+        for name in (
+            "table3_loco_benchmark.csv",
+            "indiacom_table3_loco_benchmark.csv",
+            "table3_ablation.csv",
+            "table4_loso_generalization.csv",
+            "table5_shap_importance.csv",
+            "reference_mismatch_sensitivity.csv",
+        )
+    }
+    if set(paths).intersection(benchmark_reports) or any(
+        path.is_relative_to(directory.resolve()) for path in paths for directory in manuscript_dirs
+    ):
+        raise ValueError("Dataset output cannot replace conference or manuscript assets.")
+    analytical_archive = (DATA_DIR / "sram_fault_dataset_45corner_analytical_archive.csv").resolve()
+    if analytical_archive in paths:
+        raise ValueError("The historical analytical dataset is read-only. Choose a different --output-csv.")
+    return paths
 
 
 def generate_sram_dataset(
@@ -365,6 +428,8 @@ def generate_sram_dataset(
     prune_raw: bool = True,
     selected_corners: Optional[List[Tuple[float, float]]] = None,
     selected_process_corners: Optional[List[str]] = None,
+    *,
+    overwrite_master: bool = False,
 ) -> pd.DataFrame:
     """
     Main dataset generation routine -- expanded to 3 process corners (FF, TT, SS).
@@ -372,7 +437,8 @@ def generate_sram_dataset(
     Parameters
     ----------
     output_csv : str, optional
-        Path for master CSV. Defaults to data/sram_fault_dataset.csv.
+        Output CSV. Full runs default to the benchmark path and partial runs
+        default to separate CSVs under data/pilot_batch.
     max_workers : int, optional
         Simulation concurrency. Defaults to config or 8.
     prune_raw : bool
@@ -382,6 +448,8 @@ def generate_sram_dataset(
     selected_process_corners : list of str, optional
         Subset of process corner names to run (e.g. ['TT', 'FF']).
         If None, runs all process corners defined in config (TT, FF, SS).
+    overwrite_master : bool
+        Allow an intentional full-grid replacement of existing benchmark CSVs.
     """
     cfg = load_config()
     pvt_cfg = cfg.get("pvt_sweep", {})
@@ -394,15 +462,29 @@ def generate_sram_dataset(
     temperatures = pvt_cfg.get("temperatures_c", [-40, 0, 27, 75, 125])
     in_dist_corner = pvt_cfg.get("in_distribution", {"vdd_v": 1.0, "temperature_c": 27.0})
 
-    if selected_corners is None:
-        pvt_corners = [(v, t) for v in voltages for t in temperatures]
-    else:
-        pvt_corners = selected_corners
+    full_grid = [(v, t) for v in voltages for t in temperatures]
+    pvt_corners = full_grid if selected_corners is None else selected_corners
+    if not pvt_corners:
+        raise ValueError("Select at least one voltage-temperature corner.")
 
     # Load process corner definitions and filter if requested
     all_proc_corners = get_process_corners(cfg)
+    known_processes = {p["name"] for p in all_proc_corners}
     if selected_process_corners is not None:
+        unknown = set(selected_process_corners) - known_processes
+        if unknown or not selected_process_corners:
+            raise ValueError(f"Choose process corners from {', '.join(sorted(known_processes))}.")
         all_proc_corners = [p for p in all_proc_corners if p["name"] in selected_process_corners]
+
+    if set(pvt_corners) != set(full_grid):
+        scope = "pilot"
+    elif len(all_proc_corners) != len(known_processes):
+        scope = "partial"
+    else:
+        scope = "full"
+    master_csv, indist_csv, ood_csv = dataset_output_paths(
+        output_csv, scope=scope, overwrite_master=overwrite_master
+    )
 
     print(f"\n{'='*60}")
     print(f"SRAM Fault Diagnostic Dataset Generation")
@@ -412,8 +494,13 @@ def generate_sram_dataset(
     print(f"  Expected rows  : {len(pvt_corners) * len(all_proc_corners) * 30}")
     print(f"{'='*60}")
 
-    work_dir_base = DATA_DIR / "sim_work"
-    LOGS_DIR.mkdir(parents=True, exist_ok=True)
+    if master_csv == MASTER_CSV.resolve():
+        work_dir_base = DATA_DIR / "sim_work"
+        flags_dir = LOGS_DIR
+    else:
+        work_dir_base = master_csv.parent / f"{master_csv.stem}_work"
+        flags_dir = work_dir_base / "logs"
+    flags_dir.mkdir(parents=True, exist_ok=True)
     all_extracted_rows: List[Dict] = []   # accumulates rows across all process corners
     run_counter = 1
 
@@ -460,6 +547,7 @@ def generate_sram_dataset(
             pvt_corners, work_dir, max_workers=max_workers,
             healthy_core_path=patched_healthy_path,
             process_corner_name=pc_name,
+            flags_dir=flags_dir, prune_raw=prune_raw,
         )
 
         # Step 2: Prepare Cell Cores for all fault specifications (using patched netlist)
@@ -540,7 +628,7 @@ def generate_sram_dataset(
         print(f"\n========================================================")
         print(f"STEP 4: [{pc_name}] Executing Batch Simulations ({max_workers} worker threads)")
         print(f"========================================================")
-        flagged_csv = str(LOGS_DIR / f"convergence_flags_{pc_name}.csv")
+        flagged_csv = str(flags_dir / f"convergence_flags_{pc_name}.csv")
         df_runs = run_batch(
             all_testbenches,
             str(raw_dir),
@@ -758,17 +846,12 @@ def generate_sram_dataset(
     print(f"\n========================================================")
     print(f"STEP 7: Exporting Datasets")
     print(f"========================================================")
-    if output_csv is None:
-        master_csv = DATA_DIR / "sram_fault_dataset.csv"
-    else:
-        master_csv = Path(output_csv)
-
-    # Merge with existing corners not simulated in this run
-    if master_csv.exists() and selected_process_corners is not None:
+    # Merge only within a separate partial dataset, preserving unsimulated corners.
+    if scope != "full" and master_csv.exists():
         try:
             df_existing = pd.read_csv(str(master_csv))
-            if "process_corner" in df_existing.columns:
-                kept = df_existing[~df_existing["process_corner"].isin(selected_process_corners)]
+            if "corner_id" in df_existing.columns:
+                kept = df_existing[~df_existing["corner_id"].isin(df_dataset["corner_id"])]
                 if not kept.empty:
                     df_dataset = pd.concat([kept, df_dataset], ignore_index=True)
                     print(f"  Merged {len(kept)} existing rows from prior process corners with {len(df_dataset) - len(kept)} newly simulated rows.")
@@ -780,9 +863,6 @@ def generate_sram_dataset(
         corner_order = {"TT": 0, "FF": 1, "SS": 2}
         df_dataset["_proc_rank"] = df_dataset["process_corner"].map(lambda x: corner_order.get(x, 99))
         df_dataset = df_dataset.sort_values(by=["_proc_rank", "sample_id"]).drop(columns=["_proc_rank"]).reset_index(drop=True)
-
-    indist_csv = DATA_DIR / "sram_fault_dataset_indist.csv"
-    ood_csv = DATA_DIR / "sram_fault_dataset_ood.csv"
 
     df_dataset.to_csv(str(master_csv), index=False)
     print(f"  Master dataset exported: {master_csv} ({len(df_dataset)} rows, {len(df_dataset.columns)} cols)")
@@ -815,6 +895,9 @@ if __name__ == "__main__":
     parser.add_argument("--pilot", action="store_true", help="Run two voltage-temperature points per selected process.")
     parser.add_argument("--process-corners", type=str, default=None,
                         help="Comma-separated process corners to run (e.g. 'TT' or 'TT,FF,SS'). Default runs all.")
+    parser.add_argument("--output-csv", help="Write the dataset and its splits beside this CSV.")
+    parser.add_argument("--overwrite-master", action="store_true",
+                        help="Allow a full run to replace the existing benchmark CSVs.")
     args = parser.parse_args()
 
     selected_corners = None
@@ -826,9 +909,14 @@ if __name__ == "__main__":
     if args.process_corners:
         selected_procs = [p.strip().upper() for p in args.process_corners.split(",") if p.strip()]
 
-    generate_sram_dataset(
-        max_workers=args.workers,
-        prune_raw=not args.no_prune,
-        selected_corners=selected_corners,
-        selected_process_corners=selected_procs,
-    )
+    try:
+        generate_sram_dataset(
+            output_csv=args.output_csv,
+            max_workers=args.workers,
+            prune_raw=not args.no_prune,
+            selected_corners=selected_corners,
+            selected_process_corners=selected_procs,
+            overwrite_master=args.overwrite_master,
+        )
+    except ValueError as exc:
+        parser.error(str(exc))

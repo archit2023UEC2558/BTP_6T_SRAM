@@ -1,83 +1,61 @@
-import pandas as pd
+"""Recompute the joint corner and fault-parameter holdout."""
+
+import argparse
+from pathlib import Path
+import sys
+
 import numpy as np
-from sklearn.ensemble import RandomForestClassifier
-from sklearn.metrics import accuracy_score, balanced_accuracy_score, f1_score
+import pandas as pd
+from sklearn.metrics import f1_score, recall_score
 
-df = pd.read_csv('data/sram_fault_dataset.csv')
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
 
-def get_sev(sid):
-    parts = sid.split('_')
-    for p in parts:
-        if p.startswith('S') and len(p) == 2 and p[1].isdigit():
-            return p
-    return 'S0'
+from scripts.reproduce_manuscript_checks import DATASET, FLAGS, RATIO_INPUTS, joint_holdout_predictions
 
-df['severity_tag'] = df['sample_id'].apply(get_sev)
+DEFAULT_OUTPUT = ROOT / "reports" / "final_results" / "joint_holdout_experiment_c.csv"
 
-feature_sets = {
-    'Full Invariant (12 Features)': [
-        'iddq_norm', 't_write_norm', 'dv_bl_norm', 'snm_hold_norm', 'snm_read_norm',
-        'read_write_delay_ratio', 'snm_ratio', 'dv_bl_vdd_ratio',
-        'hold_pass', 'write_pass', 'read_stable_pass', 'is_bistable'
-    ],
-    'Parametric Ratios Only (8 Features, No Flags)': [
-        'iddq_norm', 't_write_norm', 'dv_bl_norm', 'snm_hold_norm', 'snm_read_norm',
-        'read_write_delay_ratio', 'snm_ratio', 'dv_bl_vdd_ratio'
-    ],
-    'Matched Analog Ratios Only (5 Features)': [
-        'iddq_norm', 't_write_norm', 'dv_bl_norm', 'snm_hold_norm', 'snm_read_norm'
-    ],
-    'Functional Flags Only (4 Features)': [
-        'hold_pass', 'write_pass', 'read_stable_pass', 'is_bistable'
-    ]
-}
 
-corners = df['corner_id'].unique()
-results = []
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--write-report",
+        action="store_true",
+        help="Write the recomputed summary to reports/final_results/joint_holdout_experiment_c.csv",
+    )
+    args = parser.parse_args()
 
-for name, cols in feature_sets.items():
-    all_preds = []
-    all_trues = []
-    corner_accs = []
-    
-    for c in corners:
-        train_mask = (df['corner_id'] != c) & (df['severity_tag'].isin(['S0', 'S1', 'S2', 'S5', 'S6']))
-        test_mask = (df['corner_id'] == c) & (df['severity_tag'].isin(['S3', 'S4']))
-        
-        train_df = df[train_mask]
-        test_df = df[test_mask]
-        
-        clf = RandomForestClassifier(n_estimators=100, max_depth=10, random_state=42)
-        clf.fit(train_df[cols], train_df['fault_class'])
-        preds = clf.predict(test_df[cols])
-        
-        all_preds.extend(preds)
-        all_trues.extend(test_df['fault_class'])
-        corner_accs.append(accuracy_score(test_df['fault_class'], preds))
-        
-    acc = accuracy_score(all_trues, all_preds)
-    bal_acc = balanced_accuracy_score(all_trues, all_preds)
-    f1 = f1_score(all_trues, all_preds, average='macro')
-    mean_corner = np.mean(corner_accs)
-    min_corner = np.min(corner_accs)
-    max_corner = np.max(corner_accs)
-    
-    print(f"\n--- {name} ---")
-    print(f"Overall Accuracy: {acc*100:.2f}% ({np.sum(np.array(all_preds) == np.array(all_trues))}/{len(all_trues)})")
-    print(f"Balanced Accuracy: {bal_acc*100:.2f}%")
-    print(f"Macro-F1: {f1*100:.2f}%")
-    print(f"Mean Corner: {mean_corner*100:.2f}% (Floor: {min_corner*100:.2f}%, Max: {max_corner*100:.2f}%)")
-    
-    results.append({
-        'Feature_Set': name,
-        'Accuracy': acc,
-        'Balanced_Acc': bal_acc,
-        'Macro_F1': f1,
-        'Mean_Corner_Acc': mean_corner,
-        'Worst_Corner_Floor': min_corner,
-        'Best_Corner': max_corner
-    })
+    data = pd.read_csv(DATASET)
+    feature_sets = {
+        "Full Invariant (12 Features)": RATIO_INPUTS,
+        "Parametric Ratios Only (8 Features, No Flags)": RATIO_INPUTS[:-len(FLAGS)],
+        "Matched Analog Ratios Only (5 Features)": RATIO_INPUTS[:5],
+        "Functional Flags Only (4 Features)": FLAGS,
+    }
+    results = []
+    for name, columns in feature_sets.items():
+        actual, predicted, corners = joint_holdout_predictions(data, columns)
+        labels = np.unique(actual)
+        correct = actual == predicted
+        scores = pd.Series(correct).groupby(corners).mean()
+        row = {
+            "Feature_Set": name,
+            "Accuracy": correct.mean(),
+            "Balanced_Acc": recall_score(actual, predicted, labels=labels, average="macro", zero_division=0),
+            "Macro_F1": f1_score(actual, predicted, labels=labels, average="macro", zero_division=0),
+            "Mean_Corner_Acc": scores.mean(),
+            "Worst_Corner_Floor": scores.min(),
+            "Best_Corner": scores.max(),
+        }
+        results.append(row)
+        print(f"{name}: {correct.sum()}/{len(actual)}, accuracy {row['Accuracy']:.2%}, "
+              f"balanced accuracy {row['Balanced_Acc']:.2%}, faulty-class macro-F1 {row['Macro_F1']:.2%}", flush=True)
 
-res_df = pd.DataFrame(results)
-res_df.to_csv('reports/final_results/joint_holdout_experiment_c.csv', index=False)
-print("\nSaved joint holdout results to reports/final_results/joint_holdout_experiment_c.csv")
+    if args.write_report:
+        pd.DataFrame(results).to_csv(DEFAULT_OUTPUT, index=False)
+        print(f"Saved {DEFAULT_OUTPUT}")
+
+
+if __name__ == "__main__":
+    main()

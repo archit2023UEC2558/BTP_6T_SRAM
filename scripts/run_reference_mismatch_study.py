@@ -1,10 +1,16 @@
+"""Run the separate exploratory reference perturbation experiment."""
+
+from pathlib import Path
+
 import numpy as np
 import pandas as pd
 import matplotlib.pyplot as plt
 from sklearn.ensemble import RandomForestClassifier
 from sklearn.metrics import accuracy_score
 
-df = pd.read_csv('data/sram_fault_dataset.csv')
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+OUTPUT_DIR = PROJECT_ROOT / "reports" / "experiments" / "reference_mismatch"
+df = pd.read_csv(PROJECT_ROOT / "data" / "sram_fault_dataset.csv")
 print(f"Loaded {len(df)} samples across {df['corner_id'].nunique()} corners.")
 
 corners = df['corner_id'].unique()
@@ -52,14 +58,14 @@ for sigma in mismatch_levels:
     results.append({'sigma_percent': sigma * 100, 'mean_accuracy': mean_acc * 100, 'worst_corner': min_acc * 100})
 
 res_df = pd.DataFrame(results)
-res_df.to_csv('reports/final_results/reference_mismatch_sensitivity.csv', index=False)
-print("Saved sensitivity results to reports/final_results/reference_mismatch_sensitivity.csv")
+OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+res_df.to_csv(OUTPUT_DIR / "reference_mismatch_sensitivity.csv", index=False)
+print(f"Saved sensitivity results to {OUTPUT_DIR}.")
 
 # Plot figure
 plt.figure(figsize=(7, 4.5))
 plt.plot(res_df['sigma_percent'], res_df['mean_accuracy'], 'b-o', linewidth=2, markersize=7, label='LOCO Mean Accuracy')
 plt.plot(res_df['sigma_percent'], res_df['worst_corner'], 'r--s', linewidth=2, markersize=6, label='Worst-Corner Accuracy Floor')
-plt.axhline(87.26, color='gray', linestyle=':', label='Raw Features Baseline (87.26%)')
 plt.title('Diagnostic Robustness Under Reference-Cell Device Mismatch', fontsize=12, pad=10)
 plt.xlabel('Local Intra-Die Reference Mismatch $\\sigma$ (%)', fontsize=11)
 plt.ylabel('Classification Accuracy (%)', fontsize=11)
@@ -67,6 +73,4 @@ plt.ylim(70, 102)
 plt.grid(True, alpha=0.3)
 plt.legend(loc='lower left', framealpha=0.9)
 plt.tight_layout()
-plt.savefig('fig6_reference_mismatch_sensitivity.png', dpi=300)
-plt.savefig('reports/figures/fig6_reference_mismatch_sensitivity.png', dpi=300)
-print("Saved fig6_reference_mismatch_sensitivity.png")
+plt.savefig(OUTPUT_DIR / "reference_mismatch_sensitivity.png", dpi=300)

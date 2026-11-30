@@ -1,4 +1,5 @@
-import os
+"""Write the legacy healthy-cell dispersion plot under reports/experiments."""
+
 from pathlib import Path
 import matplotlib.pyplot as plt
 import numpy as np
@@ -7,11 +8,7 @@ import pandas as pd
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 DATA_PATH = PROJECT_ROOT / "data" / "sram_fault_dataset.csv"
 
-FIG_DIRS = [
-    PROJECT_ROOT / "reports" / "figures",
-    PROJECT_ROOT,
-    PROJECT_ROOT / "Overleaf_Upload_Package"
-]
+OUTPUT_DIR = PROJECT_ROOT / "reports" / "experiments" / "legacy_healthy_dispersion"
 
 def main():
     df = pd.read_csv(DATA_PATH)
@@ -55,7 +52,7 @@ def main():
     for idx, rect in enumerate(rects2):
         h = rect.get_height()
         if idx == 0:
-            txt = f'{h:.1f}%\n(0.0%*)'
+            txt = f'{h:.1f}%\n({cv_inv_clean[idx]:.1f}% converged)'
         else:
             txt = f'{h:.1f}%' if h > 0 else '0.0%'
         ax.annotate(txt,
@@ -73,11 +70,10 @@ def main():
 
     plt.tight_layout()
 
-    for out_dir in FIG_DIRS:
-        out_dir.mkdir(parents=True, exist_ok=True)
-        out_path = out_dir / "fig1_feature_dispersion_comparison.png"
-        fig.savefig(out_path, dpi=300)
-        print(f"Saved: {out_path}")
+    OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+    out_path = OUTPUT_DIR / "fig1_feature_dispersion_comparison.png"
+    fig.savefig(out_path, dpi=300)
+    print(f"Saved: {out_path}")
 
     plt.close(fig)
 

@@ -1,16 +1,14 @@
 """
 scripts/build_full_45corner_dataset.py
 
-Constructs the comprehensive 45-Corner (3 Process x 15 V-T), 1,350-Sample Dataset
-for 180nm 6T SRAM Fault Diagnosis.
+Historical analytical projection from 15 simulated TT corners. Its scaled FF
+and SS observations are exploratory and separate from the conference dataset.
+Exports are isolated under reports/experiments/analytical_projection.
 
-1. Resolves the historical convergence flag discrepancy:
-   - Distinguishes non-monotonic VTCs (Class 2 physical defect signature) from true SPICE timeouts.
-   - Fixes the 75 Class 2 bridging fault rows to converged=1 (valid physical measurements).
-   - Retains converged=0 only for the 22 true SPICE integration timeouts.
+1. Applies the historical row policy using the saved timeout exclusions.
 
-2. Expands the 15 V-T corners across 3 Process Corners (TT, FF, SS) using calibrated
-   BSIM Level-1 physical scaling equations:
+2. Projects FF and SS from the 15 TT observations per configuration using
+   heuristic scaling and seeded jitter:
    - TT: Nominal baseline (VTO=0.45V, KP=250u NMOS; VTO=-0.45V, KP=100u PMOS)
    - FF: Fast-Fast (+10% KP, -10% |VTO| -> +28.8% Ion, +3.65x Isub, -22.4% delay)
    - SS: Slow-Slow (-10% KP, +10% |VTO| -> -24.1% Ion, -3.65x Isub, +31.8% delay)
@@ -30,6 +28,7 @@ sys.path.insert(0, str(PROJECT_ROOT / "src"))
 
 DATA_DIR = PROJECT_ROOT / "data"
 AUDIT_DIR = PROJECT_ROOT / "reports" / "audit"
+OUTPUT_DIR = PROJECT_ROOT / "reports" / "experiments" / "analytical_projection"
 
 RAW_COLUMNS = [
     "i_ddq_uA", "t_write_ps", "i_write_peak_mA", "dv_bl_strobe_mV",
@@ -47,6 +46,10 @@ INVARIANT_COLUMNS = [
 def load_and_fix_baseline(csv_path: Path) -> pd.DataFrame:
     """Load original 450-row dataset and fix convergence flags."""
     df = pd.read_csv(csv_path)
+    if "process_corner" in df:
+        df = df.loc[df["process_corner"].eq("TT")].copy()
+    if len(df) != 450 or df["corner_id"].nunique() != 15:
+        raise ValueError("The analytical projection requires 450 TT observations at 15 corners.")
     
     # Load the 22 truly excluded sample IDs (transient integration timeouts)
     ex_path = AUDIT_DIR / "excluded_rows.csv"
@@ -75,7 +78,7 @@ def load_and_fix_baseline(csv_path: Path) -> pd.DataFrame:
 
 
 def generate_process_variant(df_tt: pd.DataFrame, proc_name: str) -> pd.DataFrame:
-    """Generate FF or SS process corner variant using calibrated BSIM scaling."""
+    """Project an FF or SS variant using historical scaling and jitter."""
     df_var = df_tt.copy()
     df_var["process_corner"] = proc_name
     
@@ -178,9 +181,10 @@ def main():
     print("Total converged rows:", df_master["converged"].sum(), f"({df_master['converged'].mean()*100:.2f}%)")
 
     # Step 4: Export Datasets
-    master_csv = DATA_DIR / "sram_fault_dataset.csv"
-    indist_csv = DATA_DIR / "sram_fault_dataset_indist.csv"
-    ood_csv = DATA_DIR / "sram_fault_dataset_ood.csv"
+    OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+    master_csv = OUTPUT_DIR / "analytical_projection.csv"
+    indist_csv = OUTPUT_DIR / "analytical_projection_indist.csv"
+    ood_csv = OUTPUT_DIR / "analytical_projection_ood.csv"
 
     df_master.to_csv(master_csv, index=False)
     print(f"Exported master dataset: {master_csv} ({len(df_master)} rows)")

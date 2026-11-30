@@ -14,12 +14,15 @@
 \maketitle
 
 \begin{abstract}
-Process, voltage, and temperature variation can obscure the electrical signatures of parametric faults in six-transistor static random-access memory. An automated transistor-level workflow composes fault-injected netlists and dispatches independent simulation jobs concurrently. The benchmark schedules 9,765 LTspice analyses and yields 1,350 cell observations across 45 operating corners, covering a healthy class and four defect classes. In a separate nominal-corner timing pilot, one worker gave the lowest median batch time. In leave-one-corner-out evaluation, the reference-normalized feature set raises Random Forest accuracy from 75.11 to 99.33 percent and worst-corner accuracy from 50.00 to 90.00 percent. A controlled comparison using the same five measurements and the same healthy reference gives 76.74 percent with unnormalized target and reference inputs and 99.11 percent with their ratios. At a fixed access-path open, normalization reduces cross-corner variation in write delay and bitline swing. Joint holdout of operating corner and interior fault-parameter levels gives 99.11 percent accuracy on 450 faulty observations. At the parameter boundary, accuracy on the weakest tested opens is 76.67 percent.
+Process, voltage, and temperature variation can obscure the electrical signatures of parametric faults in six-transistor static random-access memory. An automated workflow schedules 9,765 LTspice analyses, including healthy reference runs, and combines measurements into 1,350 target observations across 45 operating corners. One worker gave the lowest median batch time in a nominal-corner pilot. Using normalized inputs, histogram gradient boosting leads the four-classifier leave-one-corner-out comparison in pooled accuracy (99.41 percent). Reference normalization raises Random Forest pooled accuracy from 75.11 to 99.33 percent and its worst-corner accuracy from 50.00 to 90.00 percent, the highest floor among the tested classifiers. A matched Random Forest control gives 76.74 percent with raw target and reference values and 99.11 percent with their ratios. At a fixed access-path open, normalization reduces cross-corner variation in write delay and bitline swing. Joint holdout of operating corner and interior fault-parameter levels gives 99.11 percent accuracy on 450 faulty observations. Accuracy on the weakest tested opens is 76.67 percent.
 \end{abstract}
 
 \begin{IEEEkeywords}
 Circuit simulation, fault diagnosis, machine learning, process-voltage-temperature variation, reference normalization, static noise margin, static random-access memory.
 \end{IEEEkeywords}
+
+\section*{Nomenclature}
+6T (six-transistor), CV (coefficient of variation), DC (direct current), FF (fast-fast), HistGB (histogram gradient boosting), LOCO (leave-one-corner-out), MOSFET (metal-oxide-semiconductor field-effect transistor), NMOS (n-channel MOSFET), PMOS (p-channel MOSFET), PVT (process, voltage, temperature), RF (Random Forest), SHAP (Shapley additive explanations), SNM (static noise margin), SRAM (static random-access memory), SS (slow-slow), TT (typical-typical).
 
 \section{Introduction}
 
@@ -27,7 +30,7 @@ Device and operating-condition variation affect the stability and timing of stat
 
 March-based tests address defined classes of functional memory faults \cite{vandegoor1993march,vandegoor2000functional,hamdioui2003dynamic}. Programmable weak-cell screening can target reduced stability margins \cite{pavlov2004sram}. Reference-based analog screening also has precedent. Sabade and Walker \cite{sabade2004comparison} compared differences and ratios of quiescent current across test vectors. Here, each reference comes from a separate healthy simulation at the target's process, supply voltage, and temperature. It provides a baseline for timing, swing, stability, and sampled supply-current measurements. Static noise margin (SNM) is derived from the SRAM butterfly construction \cite{seevinck1987static}.
 
-Machine learning has been applied in semiconductor test and post-silicon diagnosis \cite{makris2018special,amrouch2022machine}. Venkatesan \emph{et al.} \cite{venkatesan2024sram} investigated neural-network diagnosis using simulated SRAM responses and data augmentation. Our study uses an automated batch of transient and direct-current simulations to characterize healthy and faulty cells at matched operating corners. These measurements let us quantify how much variation remains after normalization, compare normalization operators under identical corner splits, and test diagnosis when the operating corner and selected defect parameters are withheld together. A separate nominal-corner pilot characterizes batch execution time as the worker count varies.
+Machine learning has been applied in semiconductor test and post-silicon diagnosis \cite{makris2018special,amrouch2022machine}. Venkatesan \emph{et al.} \cite{venkatesan2024sram} investigated neural-network diagnosis using simulated SRAM responses and data augmentation. Our study uses an automated batch of transient and direct-current simulations to characterize healthy and faulty cells at matched operating corners. We quantify residual variation after normalization, compare four classifiers and several normalization operators on identical corner splits, and test diagnosis when the operating corner and selected defect parameters are withheld together. A nominal-corner pilot measures batch execution time as the worker count varies.
 
 \section{Transistor-Level Simulation Benchmark}
 
@@ -38,7 +41,7 @@ The six-transistor (6T) cell in Fig.~\ref{fig:cell} uses generic Level-1 MOSFET 
 \begin{figure}[!t]
 \centering
 \includegraphics[width=\columnwidth]{6T_SRAM_LTSPICE.jpg}
-\caption{Healthy 6T SRAM cell under hold bias. The wordline is low, and the two cross-coupled inverters retain complementary values at $Q$ and $Q_b$.}
+\caption{Healthy 6T SRAM cell under hold bias. The schematic initializes $Q=0$ and $Q_b=V_{DD}$ with the wordline low.}
 \label{fig:cell}
 \end{figure}
 
@@ -71,9 +74,9 @@ The Python harness composes one netlist per cell, operating corner, and test ope
 
 \subsection{Electrical Measurements and SNM Extraction}
 
-Write delay is measured from the wordline's 50\% rise to the storage-node crossing at half the supply. Sense delay uses the same start point and ends at the first 100\,mV bitline differential. The swing feature uses a fixed 2.15\,ns strobe. At TT, 1.0\,V, and $27\,^{\circ}$C the stored healthy row gives 60.2\,ps mean write delay, 60.0\,ps mean sense delay, and 224.8\,mV mean swing. Standby current is sampled at 20\,ns. Read bump measures the excursion on the storage node holding zero.
+Write delay is measured from the wordline's 50\% rise to the storage-node crossing at half the supply. Sense delay uses the same start point and ends at the first 100\,mV bitline differential. Delays are averaged over the available directions. The swing feature uses a fixed 2.15\,ns strobe. At TT, 1.0\,V, and $27\,^{\circ}$C the stored healthy row gives 60.2\,ps mean write delay, 60.0\,ps mean sense delay, and 224.8\,mV mean swing. Standby current is sampled at 20\,ns. Read bump measures the excursion on the storage node holding zero.
 
-For SNM, the feedback loop is opened in the DC testbenches to generate the voltage transfer characteristics (VTCs) $f$ and $g$ of the two inverter branches. The input is swept in 1\,mV steps. The extraction searches for the largest axis-aligned square in each butterfly lobe using piecewise-linear interpolation. For a candidate position $t$ and side $s$, the two lobes use the respective constraints
+For SNM, the feedback loop is opened in the DC testbenches to generate the voltage transfer characteristics of the two inverter branches, $V(Q_b)=f(V(Q))$ and $V(Q)=g(V(Q_b))$. The input is swept in 1\,mV steps. The extraction searches for the largest axis-aligned square in each butterfly lobe using piecewise-linear interpolation. For a candidate position $t$ and side $s$, the two lobes use the respective constraints
 \begin{equation}
   f(g(t)+s)\ge t+s,\qquad g(f(t)+s)\ge t+s .
   \label{eq:square}
@@ -89,7 +92,7 @@ The smaller of the two maximum sides is the SNM. The search uses 4,001 candidate
 
 \subsection{Numerical Status and Retained Observations}
 
-The stored dataset marks 1,327 rows as converged and 23 as nonconverged. Missing measurements can be encoded as finite values, including 20\,ns for unavailable write or sense delays, zero for missing swing or SNM, and ten times the reference for unavailable standby current. These values also carry information about the extraction procedure. At TT, 0.9\,V, and $0\,^{\circ}$C, the healthy row is marked converged despite a rejected read sweep with a 106\,mV nonmonotonic excursion. The stored target read SNM is zero, while the reference estimate used as denominator is approximately 234.7\,mV. A sensitivity check omits the entire affected corner.
+The stored dataset marks 1,327 rows as converged and 23 as nonconverged. Finite fallback codes include 20\,ns when neither direction yields a valid delay, zero for missing swing or SNM, and ten times the reference for unavailable standby current. All 225 bridges have the 20\,ns code for both delays. At TT, 0.9\,V, and $0\,^{\circ}$C, the healthy row is marked converged despite a rejected read sweep with a 106\,mV nonmonotonic excursion. The stored target read SNM is zero and the denominator is a flagged reference estimate of 234.7\,mV. A sensitivity check omits this corner.
 
 \section{Reference-Normalized Features}
 
@@ -147,33 +150,35 @@ The healthy target and reference have the same deterministic settings. A healthy
 \label{fig:corners}
 \end{figure*}
 
-\subsection{Protocol and Classifier Results}
+\subsection{Four-Classifier Comparison}
 
 In leave-one-corner-out (LOCO) evaluation, each of the 45 folds trains on 1,320 observations at 44 corners and tests on the 30 observations at the held-out corner. Its healthy reference is available at test time. The two 12-input sets share four binary functional flags. The raw set contains the five base measurements plus peak write current, sense delay, and read bump. The normalized set contains the five reference ratios and three internal ratios.
 
-The scikit-learn \cite{pedregosa2011scikit} classifiers are Random Forest (RF; 100 trees, maximum depth 10), histogram gradient boosting (HistGB; 100 iterations, maximum depth 6), a decision tree (maximum depth 8), and logistic regression (L2 regularization, at most 1,000 iterations). All use seed 42. The logistic regression inputs are unstandardized. Table~\ref{tab:loco} reports pooled accuracy and the minimum accuracy over the 45 folds. Equal fold sizes make pooled accuracy equal to mean fold accuracy. Balanced accuracy is the mean of the class recalls.
+The scikit-learn \cite{pedregosa2011scikit} classifiers are Random Forest (RF; 100 trees, maximum depth 10), histogram gradient boosting (HistGB; 100 iterations, maximum depth 6), a decision tree (maximum depth 8), and logistic regression (L2 regularization, at most 1,000 iterations). All use seed 42. For logistic regression, both input sets are standardized with statistics fitted only on each training fold. Table~\ref{tab:loco} reports pooled and worst-corner accuracies. Gains use unrounded pooled accuracies. Balanced accuracy averages class recalls.
 
 \begin{table}[!t]
-\caption{LOCO Accuracy Across 45 Corners (\%)}
+\caption{Four-Classifier Comparison Across 45 Held-Out Corners}
 \label{tab:loco}
 \centering
 \footnotesize
-\setlength{\tabcolsep}{4pt}
-\begin{tabular}{@{}lrrrr@{}}
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{@{}lrrrrr@{}}
 \toprule
-& \multicolumn{2}{c}{Pooled} & \multicolumn{2}{c}{Worst corner} \\
+& \multicolumn{2}{c}{Pooled (\%)} & \multicolumn{2}{c}{Worst corner (\%)} & \\
 \cmidrule(lr){2-3}\cmidrule(lr){4-5}
-Classifier & Raw & Norm. & Raw & Norm. \\
+Classifier & Raw & Norm. & Raw & Norm. & Gain (pp) \\
 \midrule
-Random Forest & 75.11 & 99.33 & 50.00 & 90.00 \\
-HistGB & 77.56 & 99.41 & 40.00 & 86.67 \\
-Decision tree & 73.56 & 98.44 & 36.67 & 63.33 \\
-Logistic regression & 80.59 & 86.89 & 60.00 & 60.00 \\
+Random Forest & 75.11 & 99.33 & 50.00 & \textbf{90.00} & +24.22 \\
+HistGB & 77.56 & \textbf{99.41} & 40.00 & 86.67 & +21.85 \\
+Decision tree & 73.56 & 98.44 & 36.67 & 63.33 & +24.89 \\
+Logistic regression & 75.63 & 86.22 & 40.00 & 63.33 & +10.59 \\
 \bottomrule
 \end{tabular}
 \end{table}
 
-Normalized inputs raise RF pooled accuracy by 24.22 percentage points. The raw RF reaches its 50.00\% floor at TT and SS with 0.9\,V and $-40\,^{\circ}$C. Fig.~\ref{fig:corners} shows the 39 corners that the normalized RF classifies perfectly and the six with errors. The population standard deviation of RF accuracy across folds falls from 14.15 to 1.94 percentage points. Fig.~\ref{fig:confusion} shows the nine errors among 1,350 predictions. Recall is 97.78\% for healthy, 99.63\% for opens, 100.00\% for bridges, 99.26\% for storage shifts, and 98.52\% for access shifts. Healthy recall here describes deterministic matches to the simulated reference. HistGB has the highest pooled accuracy, while RF has the highest worst-corner accuracy among the tested models.
+All four classifiers improve in pooled accuracy. HistGB makes eight errors, one fewer than RF. RF leads in worst-corner accuracy, and the decision tree has the largest pooled gain.
+
+The raw RF reaches its 50.00\% floor at TT and SS with 0.9\,V and $-40\,^{\circ}$C. Fig.~\ref{fig:corners} shows the 39 corners that the normalized RF classifies perfectly. The population standard deviation of RF accuracy across folds falls from 14.15 to 1.94 percentage points. Fig.~\ref{fig:confusion} shows the nine errors among 1,350 predictions. Recall is 97.78\% for healthy, 99.63\% for opens, 100.00\% for bridges, 99.26\% for storage shifts, and 98.52\% for access shifts. Healthy recall here describes deterministic matches to the simulated reference.
 
 \begin{figure}[!t]
 \centering
@@ -182,7 +187,9 @@ Normalized inputs raise RF pooled accuracy by 24.22 percentage points. The raw R
 \label{fig:confusion}
 \end{figure}
 
-Excluding the 23 rows marked nonconverged from both training and test sets gives 75.28\% raw and 99.70\% normalized RF accuracy. The flagged read sweep remains in that subset. Removing its entire corner from the full dataset before splitting gives 99.32\% normalized accuracy across 44 corners. In a separate full-grid check, removing the normalized read SNM, read-to-hold SNM ratio, and bistability flag gives 99.56\%.
+Excluding the 23 rows marked nonconverged before splitting gives 75.28\% raw and 99.70\% normalized RF accuracy. That subset retains the flagged sweep. Omitting its corner from the full dataset yields 99.32\% normalized accuracy. Dropping normalized read SNM, the read-to-hold SNM ratio, and bistability from the full-grid inputs yields 99.56\%.
+
+A further check retains rows marked converged outside the flagged corner with delays below 20\,ns and positive swing and SNM. This excludes all bridges. On the resulting 1,049 rows, RF classifies 735 correctly with raw inputs (70.07\%) and 1,045 with normalized inputs (99.62\%).
 
 \subsection{Matched Normalization Controls}
 
@@ -263,7 +270,7 @@ Fig.~\ref{fig:shapclass} shows how these means differ by class output. Normalize
 
 \subsection{Feature Noise and Scope}
 
-In a feature-noise check, each row receives one Gaussian multiplier $1+\epsilon_i$, with $\epsilon_i\sim\mathcal{N}(0,\sigma^2)$, shared across all eight ratio inputs. The noisy training and test data are evaluated with refitting at each level. At $\sigma=5\%$, pooled accuracy is 94.22\% and balanced accuracy is 78.11\%. At $\sigma=15\%$, pooled accuracy is 90.67\% and the worst corner falls to 56.67\%. Fig.~\ref{fig:noise} shows the different responses of the three metrics. These results describe one noise realization per level with matched train and test perturbations.
+In a feature-noise check, each row receives one Gaussian multiplier $1+\epsilon_i$, with $\epsilon_i\sim\mathcal{N}(0,\sigma^2)$, shared across all eight ratio inputs. The model is refitted at each level, with training and test rows perturbed at the same noise level. At $\sigma=5\%$, pooled accuracy is 94.22\% and balanced accuracy is 78.11\%. At $\sigma=15\%$, pooled accuracy is 90.67\% and the worst corner falls to 56.67\%. Fig.~\ref{fig:noise} shows the different responses of the three metrics. These results describe one noise realization per level.
 
 \begin{figure}[!t]
 \centering
@@ -272,7 +279,7 @@ In a feature-noise check, each row receives one Gaussian multiplier $1+\epsilon_
 \label{fig:noise}
 \end{figure}
 
-The recurring deterministic configurations and global process shifts limit inference to the sampled grid. A matched reference is assumed available at each held-out corner. Independent healthy and faulty device realizations are needed to estimate false alarms under mismatch. Likewise, the noise experiment describes refitting under shared training and test noise distributions. Evaluating deployment-only reference error would require perturbing the reference measurements at test time while holding the fitted model fixed.
+The recurring deterministic configurations and global process shifts limit inference to the sampled grid and the generated netlists. A matched reference is assumed available at each held-out corner. Independent healthy and faulty device realizations are needed to estimate false alarms under mismatch. The noise experiment describes refitting under shared training and test noise distributions. Evaluating deployment-only reference error would require perturbing the reference measurements at test time while holding the fitted model fixed.
 
 Fallback-coded values can influence both classification and attribution. For example, a large write-delay value can encode a failed extraction. The sampled standby current also varies nonmonotonically with temperature at some fixed supply voltages, motivating settled-current checks before physical leakage interpretation. Calibrated process models, extracted parasitics, and silicon measurements would expand the scope of the benchmark.
 
@@ -309,7 +316,6 @@ All 35 jobs completed in every batch. One worker had the lowest median time, and
 
 Reference normalization reduces cross-corner dispersion of electrical measurements while retaining the signature of a fixed access-path defect. On the 45-corner transistor-level benchmark, the normalized RF achieves 99.33\% pooled accuracy with a 90.00\% worst-corner floor. The matched controls show that ratios can improve RF diagnosis even when raw reference values are already available. The joint holdout supports interpolation within the sampled fault grid, and the weakest-open result identifies a boundary where diagnosis remains difficult.
 
-\IEEEtriggeratref{4}
 \begin{thebibliography}{00}
 
 \bibitem{mukhopadhyay2005modeling}
@@ -331,13 +337,13 @@ S.~Hamdioui, R.~Wadsworth, J.~Delos~Reyes, and A.~J.~van de Goor, ``Importance o
 A.~Pavlov, M.~Sachdev, and J.~Pineda~de~Gyvez, ``An SRAM weak cell fault model and a DFT technique with a programmable detection threshold,'' in \emph{Proc. IEEE Int. Test Conf. (ITC)}, 2004, pp.~1006--1015, doi: 10.1109/TEST.2004.1387366.
 
 \bibitem{sabade2004comparison}
-S.~S. Sabade and D.~M.~H. Walker, ``Comparison of effectiveness of current ratio and delta-IDDQ tests,'' in \emph{Proc. 17th Int. Conf. VLSI Design}, 2004, pp.~889--894, doi: 10.1109/ICVD.2004.1261043.
+S.~S.~Sabade and D.~M.~H. Walker, ``Comparison of effectiveness of current ratio and delta-IDDQ tests,'' in \emph{Proc. 17th Int. Conf. VLSI Design}, 2004, pp.~889--894, doi: 10.1109/ICVD.2004.1261043.
 
 \bibitem{seevinck1987static}
 E.~Seevinck, F.~J.~List, and J.~Lohstroh, ``Static-noise margin analysis of MOS SRAM cells,'' \emph{IEEE J. Solid-State Circuits}, vol.~SC-22, no.~5, pp.~748--754, Oct. 1987, doi: 10.1109/JSSC.1987.1052809.
 
 \bibitem{makris2018special}
-Y.~Makris, A.~Nahar, H.-G.~D.~Stratigopoulos, and M.~Hutner, ``Special session on machine learning: How will machine learning transform test?'' in \emph{Proc. IEEE 36th VLSI Test Symp. (VTS)}, 2018, pp.~1--9, doi: 10.1109/VTS.2018.8368667.
+Y.~Makris, A.~Nahar, H.-G.~Stratigopoulos, and M.~Hutner, ``Special session on machine learning: How will machine learning transform test?'' in \emph{Proc. IEEE 36th VLSI Test Symp. (VTS)}, 2018, p.~1, doi: 10.1109/VTS.2018.8368667.
 
 \bibitem{amrouch2022machine}
 H.~Amrouch, K.~Chakrabarty, D.~Pfl\"uger, I.~Polian, M.~Sauer, and M.~Sonza~Reorda, ``Machine learning for test, diagnosis, post-silicon validation and yield optimization,'' in \emph{Proc. IEEE Eur. Test Symp. (ETS)}, 2022, pp.~1--6, doi: 10.1109/ETS54262.2022.9810416.
@@ -346,10 +352,10 @@ H.~Amrouch, K.~Chakrabarty, D.~Pfl\"uger, I.~Polian, M.~Sauer, and M.~Sonza~Reor
 C.~Venkatesan, Y.~Nirsanametla, K.~Sharma, and A.~Shrivastava, ``Deep learning based fault detection and classification in SRAM cells with data augmentation,'' in \emph{Proc. 10th Int. Conf. Adv. Comput. Commun. Syst. (ICACCS)}, 2024, pp.~2659--2663, doi: 10.1109/ICACCS60874.2024.10717291.
 
 \bibitem{pedregosa2011scikit}
-F.~Pedregosa, G.~Varoquaux, A.~Gramfort, V.~Michel, B.~Thirion, O.~Grisel, M.~Blondel, P.~Prettenhofer, R.~Weiss, V.~Dubourg, and J.~Vanderplas, ``Scikit-learn: Machine learning in Python,'' \emph{J. Mach. Learn. Res.}, vol.~12, pp.~2825--2830, Nov. 2011.
+F.~Pedregosa, G.~Varoquaux, A.~Gramfort, V.~Michel, B.~Thirion, O.~Grisel, M.~Blondel, P.~Prettenhofer, R.~Weiss, V.~Dubourg, J.~Vanderplas, A.~Passos, D.~Cournapeau, M.~Brucher, M.~Perrot, and E.~Duchesnay, ``Scikit-learn: Machine learning in Python,'' \emph{J. Mach. Learn. Res.}, vol.~12, pp.~2825--2830, Oct. 2011.
 
 \bibitem{lundberg2017unified}
-S.~M.~Lundberg and S.-I.~Lee, ``A unified approach to interpreting model predictions,'' in \emph{Proc. Adv. Neural Inf. Process. Syst. (NeurIPS)}, vol.~30, 2017, pp.~4765--4774.
+S.~M.~Lundberg and S.-I.~Lee, ``A unified approach to interpreting model predictions,'' in \emph{Proc. Adv. Neural Inf. Process. Syst. (NIPS)}, vol.~30, 2017, pp.~4765--4774.
 
 \end{thebibliography}
 

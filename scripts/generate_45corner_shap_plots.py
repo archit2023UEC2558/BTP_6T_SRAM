@@ -1,13 +1,10 @@
 """
 scripts/generate_45corner_shap_plots.py
 
-Regenerates the authentic 1,350-sample SHAP figures:
-- fig4a_shap_summary.png
-- fig4b_shap_class_importance.png
-Ensures exact match with 45-corner / 1,350-sample dataset and updates all figure locations.
+Regenerates legacy SHAP plots from the 45-corner dataset under
+reports/experiments/legacy_shap_45corner.
 """
 
-import os
 from pathlib import Path
 import numpy as np
 import pandas as pd
@@ -19,18 +16,14 @@ import shap
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 DATA_PATH = PROJECT_ROOT / "data" / "sram_fault_dataset.csv"
 
-FIG_DIRS = [
-    PROJECT_ROOT,
-    PROJECT_ROOT / "reports" / "figures",
-    PROJECT_ROOT / "Overleaf_Upload_Package"
-]
+OUTPUT_DIR = PROJECT_ROOT / "reports" / "experiments" / "legacy_shap_45corner"
 
-def save_fig_all(fig, filename):
-    for d in FIG_DIRS:
-        d.mkdir(parents=True, exist_ok=True)
-        out_path = d / filename
-        fig.savefig(str(out_path), dpi=300, bbox_inches='tight')
-        print(f"  [SAVED] {filename} -> {out_path}")
+
+def save_figure(fig, filename):
+    OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+    out_path = OUTPUT_DIR / filename
+    fig.savefig(out_path, dpi=300, bbox_inches='tight')
+    print(f"  [SAVED] {out_path}")
 
 def main():
     print("Loading 45-corner dataset...")
@@ -78,14 +71,23 @@ def main():
 
     # Save Fig 4a / Fig 4: Global SHAP
     fig4a, ax4a = plt.subplots(figsize=(7, 4.5))
-    sns.barplot(data=shap_df.head(8), x='Mean_Abs_SHAP', y='Feature', palette='viridis', ax=ax4a)
+    top_shap = shap_df.head(8)
+    sns.barplot(
+        data=top_shap,
+        x='Mean_Abs_SHAP',
+        y='Feature',
+        hue='Feature',
+        palette='viridis',
+        legend=False,
+        ax=ax4a,
+    )
     ax4a.set_title(f"Global Feature Importance via Tree SHAP\n({n_samples} Authentic SPICE Samples across {n_corners} PVT Corners)", fontsize=11)
     ax4a.set_xlabel("Mean |SHAP Value| (Impact on Model Decision)", fontsize=10)
     ax4a.set_ylabel("Invariant Diagnostic Feature", fontsize=10)
     ax4a.grid(axis='x', linestyle='--', alpha=0.5)
     plt.tight_layout()
-    save_fig_all(fig4a, "fig4_shap_summary.png")
-    save_fig_all(fig4a, "fig4a_shap_summary.png")
+    save_figure(fig4a, "fig4_shap_summary.png")
+    save_figure(fig4a, "fig4a_shap_summary.png")
     plt.close(fig4a)
 
     # 2. Fig 4b / Fig 9: Class-Disaggregated SHAP Grouped Bar Chart
@@ -130,7 +132,7 @@ def main():
     ax4b.set_axisbelow(True)
     plt.tight_layout()
 
-    save_fig_all(fig4b, "fig4b_shap_class_importance.png")
+    save_figure(fig4b, "fig4b_shap_class_importance.png")
     plt.close(fig4b)
 
     print("\nSuccessfully regenerated all SHAP figures with 1,350 samples!")

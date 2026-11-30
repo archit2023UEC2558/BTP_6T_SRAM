@@ -102,7 +102,14 @@ def get_model_instances(random_state: int = 42) -> Dict[str, object]:
         ),
         "LinearSVM": make_pipeline(
             StandardScaler(),
-            SVC(kernel="linear", random_state=random_state, probability=True),
+            # Keep the development fit bounded and allow the hardest folds to converge.
+            SVC(
+                kernel="linear",
+                random_state=random_state,
+                probability=True,
+                tol=0.003,
+                max_iter=100_000,
+            ),
         ),
         "HistGradientBoosting": HistGradientBoostingClassifier(
             max_iter=100,
@@ -112,15 +119,11 @@ def get_model_instances(random_state: int = 42) -> Dict[str, object]:
     }
 
 
-def compute_metrics(y_true: np.ndarray, y_pred: np.ndarray) -> Dict[str, float]:
-    """Compute classification metrics (multiclass macro-averaged)."""
-    # For NonML_Baseline binary predictions on multiclass labels:
-    # If y_pred is binary (0 vs 1) and y_true is multiclass (0..4),
-    # map y_true to binary for fair baseline detection scoring.
-    if np.max(y_pred) <= 1 and np.max(y_true) > 1:
-        y_true_eval = (y_true > 0).astype(int)
-    else:
-        y_true_eval = y_true
+def compute_metrics(
+    y_true: np.ndarray, y_pred: np.ndarray, *, binary_mode: bool = False
+) -> Dict[str, float]:
+    """Score fault classes, or healthy/faulty labels for the rule detector."""
+    y_true_eval = (np.asarray(y_true) > 0).astype(int) if binary_mode else y_true
 
     acc = float(accuracy_score(y_true_eval, y_pred))
     prec = float(precision_score(y_true_eval, y_pred, average="macro", zero_division=0))
@@ -183,7 +186,7 @@ def run_standard_split_protocol(
         for model_name, model in models.items():
             model.fit(X_train, y_train)
             y_pred = model.predict(X_test)
-            metrics = compute_metrics(y_test, y_pred)
+            metrics = compute_metrics(y_test, y_pred, binary_mode=model_name == "NonML_Baseline")
 
             record = {
                 "model": model_name,
@@ -235,7 +238,7 @@ def run_leave_one_corner_out_protocol(
             for model_name, model in models.items():
                 model.fit(X_train, y_train)
                 y_pred = model.predict(X_test)
-                metrics = compute_metrics(y_test, y_pred)
+                metrics = compute_metrics(y_test, y_pred, binary_mode=model_name == "NonML_Baseline")
 
                 record = {
                     "model": model_name,
@@ -246,7 +249,7 @@ def run_leave_one_corner_out_protocol(
                 }
                 results.append(record)
 
-                # Keep the model trained with nominal corner held-in (or latest representative)
+                # Save the first sorted fold as a development artifact.
                 save_key = f"{model_name.lower()}_{feat_name}_leaveonecorner"
                 if save_key not in trained_models:
                     trained_models[save_key] = model

@@ -1,17 +1,8 @@
 """
 scripts/run_authentic_15corner_evaluation.py
 
-Executes a complete, rigorous, and 100% authentic evaluation on the genuine
-15-corner Voltage-Temperature SPICE dataset (450 samples, 3,150 physical SPICE simulations).
-
-Outputs:
-- LOCO benchmark across all models (Table III)
-- Parametric ablation and 5-feature normalization comparison (Table III / ablation)
-- LOSO split into Interpolation (S2-S5) vs Extrapolation (S1, S6) (Table IV)
-- Joint Holdout (Experiment C)
-- Sensitivity to reference perturbation (Section VI-D)
-- Regenerates fig5_confusion_matrix.png with exact 450-sample counts
-- Global SHAP feature ranking (Table V)
+Historical evaluation of the 450 simulated TT observations at 15 voltage and
+temperature corners. Outputs go to reports/experiments/legacy_15corner.
 """
 
 import os
@@ -32,6 +23,7 @@ from sklearn.metrics import (
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 DATA_PATH = PROJECT_ROOT / "data" / "sram_fault_dataset.csv"
+OUTPUT_DIR = PROJECT_ROOT / "reports" / "experiments" / "legacy_15corner"
 
 # Load dataset and extract authentic TT rows
 df_all = pd.read_csv(DATA_PATH)
@@ -57,51 +49,6 @@ inv_12 = inv_8 + ['hold_pass', 'write_pass', 'read_stable_pass', 'is_bistable']
 raw_5 = ['i_ddq_uA', 't_write_ps', 'dv_bl_strobe_mV', 'snm_hold_v', 'snm_read_v']
 raw_all = raw_5 + ['i_write_peak_mA', 't_sense_ps', 'v_bump_mV', 'hold_pass', 'write_pass', 'read_stable_pass', 'is_bistable']
 flags_only = ['hold_pass', 'write_pass', 'read_stable_pass', 'is_bistable']
-
-# -------------------------------------------------------------
-# 1. 3-SIGMA BASELINE EVALUATION
-# -------------------------------------------------------------
-def evaluate_3sigma(data_df):
-    # Fit 3-sigma thresholds on nominal corner (TT_C_27C_1P0V) healthy cells
-    nom_corner = [c for c in corners if "27C_1P0V" in c or "27c_1p0v" in c.lower()][0]
-    healthy_nom = data_df[(data_df['corner_id'] == nom_corner) & (data_df['fault_class'] == 0)]
-    
-    # Thresholds for raw_5
-    means = healthy_nom[raw_5].mean()
-    stds = healthy_nom[raw_5].std()
-    stds = stds.replace(0, 1e-6)
-    
-    corner_accs = []
-    all_preds = []
-    all_trues = []
-    
-    for c in corners:
-        test = data_df[data_df['corner_id'] == c]
-        # Flag as fault (non-zero) if any feature deviates > 3 sigma from nominal healthy
-        # For simplicity, 3sigma binary: 0 if healthy, 1 if any fault.
-        # But if multi-class, rule-based assigns 0 if all within 3sigma, else nearest / 1.
-        # Standard benchmark: binary health detection accuracy or class accuracy
-        # Let's compute whether it can classify healthy vs fault:
-        z_scores = np.abs((test[raw_5] - means) / stds)
-        is_fault = (z_scores > 3.0).any(axis=1).astype(int)
-        
-        # If true is healthy (0), correct if is_fault == 0.
-        # If true is fault (>0), correct if is_fault == 1.
-        trues_binary = (test['fault_class'] > 0).astype(int)
-        acc = accuracy_score(trues_binary, is_fault)
-        corner_accs.append(acc)
-        all_preds.extend(is_fault)
-        all_trues.extend(trues_binary)
-        
-    return {
-        'mean_acc': np.mean(corner_accs),
-        'min_acc': np.min(corner_accs),
-        'max_acc': np.max(corner_accs),
-        'std_acc': np.std(corner_accs)
-    }
-
-res_3sigma = evaluate_3sigma(df)
-print(f"3-Sigma Rule Baseline (Health Detection): Mean={res_3sigma['mean_acc']*100:.2f}%, Min={res_3sigma['min_acc']*100:.2f}%")
 
 # -------------------------------------------------------------
 # 2. LOCO CROSS-PVT BENCHMARK
@@ -299,11 +246,9 @@ plt.xlabel('Predicted Fault Class', fontsize=11)
 plt.ylabel('Ground Truth Physical Class', fontsize=11)
 plt.tight_layout()
 
-os.makedirs('reports/figures', exist_ok=True)
-plt.savefig('reports/figures/fig5_confusion_matrix.png', dpi=300)
-plt.savefig('fig5_confusion_matrix.png', dpi=300)
-plt.savefig('Overleaf_Upload_Package/fig5_confusion_matrix.png', dpi=300)
-print("Updated fig5_confusion_matrix.png in reports/figures, root, and Overleaf_Upload_Package.")
+OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+plt.savefig(OUTPUT_DIR / 'confusion_matrix.png', dpi=300)
+print(f"Saved the historical confusion matrix to {OUTPUT_DIR}.")
 
 # -------------------------------------------------------------
 # 6. SENSITIVITY TO REFERENCE PERTURBATION (Scalar Measurement Noise)
@@ -329,21 +274,19 @@ for p in perturbations:
     print(f"Noise sigma={p*100:4.1f}% | Acc={res_p['accuracy']*100:.2f}% | Worst={res_p['corner_min']*100:.2f}%")
 
 df_pert = pd.DataFrame(pert_results)
-df_pert.to_csv('reports/final_results/reference_mismatch_sensitivity.csv', index=False)
+df_pert.to_csv(OUTPUT_DIR / 'feature_noise_sensitivity.csv', index=False)
 
 # Save updated sensitivity plot
 plt.figure(figsize=(7, 4.5))
 plt.plot(df_pert['Noise_Sigma']*100, df_pert['Accuracy']*100, marker='o', color='#1f77b4', lw=2, label='Mean LOCO Accuracy')
 plt.plot(df_pert['Noise_Sigma']*100, df_pert['Worst_Corner']*100, marker='s', color='#d62728', lw=2, linestyle='--', label='Worst-Corner Floor')
 plt.axhline(res_raw5['accuracy']*100, color='gray', linestyle=':', label='Raw Features Baseline (62.4%)')
-plt.xlabel('Reference Measurement Perturbation / Error $\\sigma$ [%]', fontsize=11)
+plt.xlabel('Row-wise Gaussian feature-noise SD (%)', fontsize=11)
 plt.ylabel('Diagnostic Accuracy [%]', fontsize=11)
-plt.title('Diagnostic Tolerance to Reference Measurement Perturbations\n(15 V-T Corners, 450 Authentic SPICE Samples)', fontsize=11)
+plt.title('TT feature-noise experiment with refitting at each level', fontsize=11)
 plt.grid(True, linestyle='--', alpha=0.6)
 plt.legend(frameon=True, loc='lower left')
 plt.tight_layout()
-plt.savefig('fig6_reference_mismatch_sensitivity.png', dpi=300)
-plt.savefig('reports/figures/fig6_reference_mismatch_sensitivity.png', dpi=300)
-plt.savefig('Overleaf_Upload_Package/fig6_reference_mismatch_sensitivity.png', dpi=300)
+plt.savefig(OUTPUT_DIR / 'feature_noise_sensitivity.png', dpi=300)
 
 print("\n--- ALL AUTHENTIC EVALUATIONS COMPLETED SUCCESSFULLY ---")

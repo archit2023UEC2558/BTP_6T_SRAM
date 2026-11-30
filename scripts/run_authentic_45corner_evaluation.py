@@ -2,45 +2,67 @@
 
 Runs the leave-one-corner-out benchmark, normalization ablation, severity and
 joint holdouts, normalized-feature noise sensitivity, and Tree SHAP analysis.
-Writes CSVs under reports/final_results and plots under reports/figures, the
-project root, and Overleaf_Upload_Package. This can replace manuscript assets.
+Writes independent rerun outputs to reports/experiments/evaluation_45corner.
 For the corrected manuscript's dispersion, Random Forest sensitivity checks,
 and SHAP rankings without rewriting figures, use reproduce_manuscript_checks.py.
 """
 
-import os
 import sys
-import math
 from pathlib import Path
 import numpy as np
 import pandas as pd
 import matplotlib.pyplot as plt
 import seaborn as sns
 
-from sklearn.ensemble import RandomForestClassifier, HistGradientBoostingClassifier
-from sklearn.tree import DecisionTreeClassifier
-from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import (
-    accuracy_score, balanced_accuracy_score, f1_score,
+    accuracy_score, balanced_accuracy_score, f1_score, recall_score,
     confusion_matrix, classification_report
 )
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
+
+from scripts.reproduce_manuscript_checks import (
+    FLAGS, RAW_BASE, RATIO_INPUTS, RAW_INPUTS, joint_holdout_predictions, loco_predictions,
+    matched_control_inputs, paper_classifiers, severity_holdout, shap_importance,
+)
+
 DATA_PATH = PROJECT_ROOT / "data" / "sram_fault_dataset.csv"
-FIG_DIRS = [
-    PROJECT_ROOT / "reports" / "figures",
-    PROJECT_ROOT,
-    PROJECT_ROOT / "Overleaf_Upload_Package"
-]
-for d in FIG_DIRS:
-    d.mkdir(parents=True, exist_ok=True)
-(PROJECT_ROOT / "reports" / "final_results").mkdir(parents=True, exist_ok=True)
+OUTPUT_DIR = PROJECT_ROOT / "reports" / "experiments" / "evaluation_45corner"
 
 
-def save_fig_all(fig, filename):
-    for d in FIG_DIRS:
-        fig.savefig(str(d / filename), dpi=300, bbox_inches='tight')
-    print(f"  [SAVED] {filename} to root, reports/figures/, and Overleaf_Upload_Package/")
+def save_figure(fig, filename):
+    path = OUTPUT_DIR / filename
+    fig.savefig(path, dpi=300, bbox_inches='tight')
+    print(f"  [SAVED] {path}")
+
+
+def save_shap_outputs(data, class_names):
+    ranking = shap_importance(data)
+    global_scores = ranking["Global"].rename("Mean_Abs_SHAP").rename_axis("Feature").reset_index()
+    global_scores["Rank"] = global_scores.index + 1
+    global_scores.to_csv(OUTPUT_DIR / "table5_shap_importance.csv", index=False)
+    print(global_scores.head(6).to_string(index=False))
+
+    figure, ax = plt.subplots(figsize=(7, 4.5))
+    sns.barplot(data=global_scores, x="Mean_Abs_SHAP", y="Feature", hue="Feature",
+                palette="viridis", legend=False, ax=ax)
+    ax.set_title("Global feature importance via Tree SHAP")
+    ax.set_xlabel("Mean absolute SHAP value (probability units)")
+    save_figure(figure, "fig4a_shap_summary.png")
+    plt.close(figure)
+
+    scores_by_class = ranking.drop(columns="Global")
+    scores_by_class.columns = class_names
+    figure, ax = plt.subplots(figsize=(8, 5))
+    scores_by_class.plot(kind="barh", stacked=True, ax=ax, colormap="tab10")
+    ax.invert_yaxis()
+    ax.set_title("Feature importance by class output")
+    ax.set_xlabel("Sum of per-class mean absolute SHAP values (probability units)")
+    ax.legend(title="Fault class")
+    save_figure(figure, "fig4b_shap_class_importance.png")
+    plt.close(figure)
 
 
 def main():
@@ -51,6 +73,7 @@ def main():
     if not DATA_PATH.exists():
         raise FileNotFoundError(f"Dataset not found at {DATA_PATH}")
 
+    OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
     df = pd.read_csv(DATA_PATH)
     n_samples = len(df)
     n_corners = df['corner_id'].nunique()
@@ -59,38 +82,20 @@ def main():
         print("Process corner breakdown:\n", df['process_corner'].value_counts().to_string())
     print("\nFault class breakdown:\n", df['fault_name'].value_counts().to_string())
 
-    corners = sorted(df['corner_id'].unique())
-
     # Feature subsets
-    inv_8 = [
-        'iddq_norm', 't_write_norm', 'dv_bl_norm', 'snm_hold_norm', 'snm_read_norm',
-        'read_write_delay_ratio', 'snm_ratio', 'dv_bl_vdd_ratio'
-    ]
-    inv_12 = inv_8 + ['hold_pass', 'write_pass', 'read_stable_pass', 'is_bistable']
-    raw_5 = ['i_ddq_uA', 't_write_ps', 'dv_bl_strobe_mV', 'snm_hold_v', 'snm_read_v']
-    raw_all = raw_5 + ['i_write_peak_mA', 't_sense_ps', 'v_bump_mV', 'hold_pass', 'write_pass', 'read_stable_pass', 'is_bistable']
-    flags_only = ['hold_pass', 'write_pass', 'read_stable_pass', 'is_bistable']
+    inv_8 = RATIO_INPUTS[:-len(FLAGS)]
+    inv_12 = RATIO_INPUTS
+    raw_5 = RAW_BASE
+    raw_all = RAW_INPUTS
+    flags_only = FLAGS
 
     # -----------------------------------------------------------------------
     # 1. LOCO Helper
     # -----------------------------------------------------------------------
-    def run_loco_eval(model_fn, feature_cols, data_df):
-        all_preds = []
-        all_trues = []
-        corner_accs = {}
-
-        for c in corners:
-            train = data_df[data_df['corner_id'] != c]
-            test = data_df[data_df['corner_id'] == c]
-
-            model = model_fn()
-            model.fit(train[feature_cols], train['fault_class'])
-            preds = model.predict(test[feature_cols])
-
-            all_preds.extend(preds)
-            all_trues.extend(test['fault_class'])
-            acc_c = accuracy_score(test['fault_class'], preds)
-            corner_accs[c] = acc_c
+    def run_loco_eval(model_fn, data_df, features):
+        all_trues, all_preds = loco_predictions(data_df, features, model_fn)
+        correct = pd.Series(all_trues == all_preds, index=data_df.index)
+        corner_accs = correct.groupby(data_df['corner_id']).mean().to_dict()
 
         c_vals = list(corner_accs.values())
         acc = accuracy_score(all_trues, all_preds)
@@ -112,62 +117,20 @@ def main():
         }
 
     # -----------------------------------------------------------------------
-    # 2. Statistical 3-Sigma Rule Baseline
-    # -----------------------------------------------------------------------
-    print("\n" + "=" * 50)
-    print("1. STATISTICAL 3-SIGMA BASELINE")
-    print("=" * 50)
-    # Calibrate on TT nominal corner (TT_C_27C_1P0V)
-    nom_candidates = [c for c in corners if "TT" in c and "27C" in c and "1P0V" in c]
-    if not nom_candidates:
-        nom_candidates = [c for c in corners if "27C" in c and "1P0V" in c]
-    nom_corner = nom_candidates[0]
-    print(f"Nominal calibration corner: {nom_corner}")
-
-    healthy_nom = df[(df['corner_id'] == nom_corner) & (df['fault_class'] == 0)]
-    means = healthy_nom[raw_5].mean()
-    stds = healthy_nom[raw_5].std().replace(0, 1e-6)
-
-    sigma_accs = []
-    sigma_preds, sigma_trues = [], []
-    for c in corners:
-        test = df[df['corner_id'] == c]
-        z_scores = np.abs((test[raw_5] - means) / stds)
-        is_fault_pred = (z_scores > 3.0).any(axis=1).astype(int)
-        trues_binary = (test['fault_class'] > 0).astype(int)
-        acc_c = accuracy_score(trues_binary, is_fault_pred)
-        sigma_accs.append(acc_c)
-        sigma_preds.extend(is_fault_pred)
-        sigma_trues.extend(trues_binary)
-
-    res_3sigma = {
-        'mean_acc': np.mean(sigma_accs),
-        'min_acc': np.min(sigma_accs),
-        'max_acc': np.max(sigma_accs),
-        'std_acc': np.std(sigma_accs)
-    }
-    print(f"3-Sigma Health Detection LOCO: Mean={res_3sigma['mean_acc']*100:.2f}%, Min={res_3sigma['min_acc']*100:.2f}%")
-
-    # -----------------------------------------------------------------------
     # 3. Model Benchmark across 45 Corners (Table III)
     # -----------------------------------------------------------------------
     print("\n" + "=" * 50)
-    print("2. CROSS-PVT LOCO BENCHMARK ACROSS 45 CORNERS")
+    print("CROSS-PVT LOCO BENCHMARK ACROSS 45 CORNERS")
     print("=" * 50)
 
-    models = {
-        'Random Forest': lambda: RandomForestClassifier(n_estimators=100, max_depth=10, random_state=42),
-        'HistGradientBoosting': lambda: HistGradientBoostingClassifier(max_iter=100, max_depth=6, random_state=42),
-        'Decision Tree': lambda: DecisionTreeClassifier(max_depth=8, random_state=42),
-        'Logistic Regression': lambda: LogisticRegression(max_iter=1000, random_state=42),
-    }
+    models = paper_classifiers()
 
     table_iii_rows = []
     loco_results_store = {}
 
     for name, model_fn in models.items():
-        res_raw = run_loco_eval(model_fn, raw_all, df)
-        res_inv = run_loco_eval(model_fn, inv_12, df)
+        res_raw = run_loco_eval(model_fn, df, df[raw_all])
+        res_inv = run_loco_eval(model_fn, df, df[inv_12])
         loco_results_store[name] = {'raw': res_raw, 'inv': res_inv}
 
         gain = (res_inv['accuracy'] - res_raw['accuracy']) * 100
@@ -189,7 +152,7 @@ def main():
               f"Gain: +{gain:5.2f}% | Perfect: {res_inv['perfect_corners']}/{n_corners}")
 
     df_table_iii = pd.DataFrame(table_iii_rows)
-    df_table_iii.to_csv(PROJECT_ROOT / "reports" / "final_results" / "table3_loco_benchmark.csv", index=False)
+    df_table_iii.to_csv(OUTPUT_DIR / "table3_loco_benchmark.csv", index=False)
 
     # -----------------------------------------------------------------------
     # 4. Controlled Normalization Operator Ablation (Table III Ablation)
@@ -198,136 +161,64 @@ def main():
     print("3. CONTROLLED FEATURE NORMALIZATION ABLATION")
     print("=" * 50)
 
-    healthy_ref = df[df['fault_class'] == 0].set_index('corner_id')
-    diff_rows, lr_rows, r_rows = [], [], []
-
-    for _, row in df.iterrows():
-        c = row['corner_id']
-        ref = healthy_ref.loc[c]
-        d_dict, lr_dict, r_dict = {}, {}, {}
-        for col in raw_5:
-            d_dict[col + '_diff'] = row[col] - ref[col]
-            denom = ref[col] if abs(ref[col]) > 1e-12 else 1e-12
-            r_val = max(row[col] / denom, 1e-12)
-            r_dict[col + '_ratio'] = r_val
-            lr_dict[col + '_logratio'] = np.log(r_val)
-        diff_rows.append(d_dict)
-        lr_rows.append(lr_dict)
-        r_rows.append(r_dict)
-
-    df_ablation = pd.concat([
-        df[['corner_id', 'fault_class', 'converged']],
-        df[raw_5],
-        pd.DataFrame(diff_rows),
-        pd.DataFrame(lr_rows),
-        pd.DataFrame(r_rows)
-    ], axis=1)
-
-    diff_5 = [col + '_diff' for col in raw_5]
-    lr_5 = [col + '_logratio' for col in raw_5]
-    r_5 = [col + '_ratio' for col in raw_5]
-
-    rf_fn = lambda: RandomForestClassifier(n_estimators=100, max_depth=10, random_state=42)
-
-    res_raw5 = run_loco_eval(rf_fn, raw_5, df_ablation)
-    res_flags4 = run_loco_eval(rf_fn, flags_only, df)
-    res_diff5 = run_loco_eval(rf_fn, diff_5, df_ablation)
-    res_lr5 = run_loco_eval(rf_fn, lr_5, df_ablation)
-    res_ratio5 = run_loco_eval(rf_fn, r_5, df_ablation)
-    res_param8 = run_loco_eval(rf_fn, inv_8, df)
-    res_full12 = loco_results_store['Random Forest']['inv']
+    rf_fn = models["Random Forest"]
+    matched_rf = lambda: rf_fn().set_params(max_features=2)
+    ablation = {
+        name: run_loco_eval(matched_rf, df, features)
+        for name, features in matched_control_inputs(df).items()
+    }
+    res_full12 = loco_results_store["Random Forest"]["inv"]
+    ablation.update({
+        "Ratios only (8)": run_loco_eval(rf_fn, df, df[inv_8]),
+        "Ratios and flags (12)": res_full12,
+        "Flags only (4)": run_loco_eval(rf_fn, df, df[flags_only]),
+    })
 
     ablation_rows = [
-        {'Config': 'Model A: Matched Raw (5 Base)', 'LOCO_Acc': res_raw5['accuracy'], 'Bal_Acc': res_raw5['balanced_accuracy'], 'Macro_F1': res_raw5['macro_f1'], 'Worst_Corner': res_raw5['corner_min']},
-        {'Config': 'Model D: Functional Flags Only (4 Base)', 'LOCO_Acc': res_flags4['accuracy'], 'Bal_Acc': res_flags4['balanced_accuracy'], 'Macro_F1': res_flags4['macro_f1'], 'Worst_Corner': res_flags4['corner_min']},
-        {'Config': 'Matched Difference (5 Base)', 'LOCO_Acc': res_diff5['accuracy'], 'Bal_Acc': res_diff5['balanced_accuracy'], 'Macro_F1': res_diff5['macro_f1'], 'Worst_Corner': res_diff5['corner_min']},
-        {'Config': 'Matched Log-Ratio (5 Base)', 'LOCO_Acc': res_lr5['accuracy'], 'Bal_Acc': res_lr5['balanced_accuracy'], 'Macro_F1': res_lr5['macro_f1'], 'Worst_Corner': res_lr5['corner_min']},
-        {'Config': 'Model B: Matched Ratio (5 Base)', 'LOCO_Acc': res_ratio5['accuracy'], 'Bal_Acc': res_ratio5['balanced_accuracy'], 'Macro_F1': res_ratio5['macro_f1'], 'Worst_Corner': res_ratio5['corner_min']},
-        {'Config': 'Model B\': Parametric-Only (8 Features)', 'LOCO_Acc': res_param8['accuracy'], 'Bal_Acc': res_param8['balanced_accuracy'], 'Macro_F1': res_param8['macro_f1'], 'Worst_Corner': res_param8['corner_min']},
-        {'Config': 'Model C: Full Invariant (12 Features)', 'LOCO_Acc': res_full12['accuracy'], 'Bal_Acc': res_full12['balanced_accuracy'], 'Macro_F1': res_full12['macro_f1'], 'Worst_Corner': res_full12['corner_min']},
+        {
+            "Config": name, "LOCO_Acc": result["accuracy"], "Bal_Acc": result["balanced_accuracy"],
+            "Macro_F1": result["macro_f1"], "Worst_Corner": result["corner_min"],
+        }
+        for name, result in ablation.items()
     ]
-
-    for ar in ablation_rows:
-        print(f"{ar['Config']:40s} | Acc: {ar['LOCO_Acc']*100:6.2f}% | BalAcc: {ar['Bal_Acc']*100:6.2f}% | "
-              f"F1: {ar['Macro_F1']*100:6.2f}% | Worst: {ar['Worst_Corner']*100:5.2f}%")
-
     df_ablation_summary = pd.DataFrame(ablation_rows)
-    df_ablation_summary.to_csv(PROJECT_ROOT / "reports" / "final_results" / "table3_ablation.csv", index=False)
+    print(df_ablation_summary.to_string(index=False), flush=True)
+    df_ablation_summary.to_csv(OUTPUT_DIR / "table4_rf_controls.csv", index=False)
 
     # -----------------------------------------------------------------------
-    # 5. Defect Severity Generalization (LOSO Interpolation vs Extrapolation, Table IV)
+    # 5. Defect Severity Generalization (Table V)
     # -----------------------------------------------------------------------
     print("\n" + "=" * 50)
     print("4. LEAVE-ONE-SEVERITY-OUT (LOSO) ANALYSIS")
     print("=" * 50)
 
-    faulty_df = df[df['fault_class'] > 0].copy()
-    faulty_df['sev_rank'] = faulty_df.groupby('fault_class')['severity_value'].rank(method='dense').astype(int)
-
     loso_results = []
-    for k in range(1, 7):
-        train = df[~((df['fault_class'] > 0) & (df.index.isin(faulty_df[faulty_df['sev_rank'] == k].index)))]
-        test = df[(df['fault_class'] == 0) | (df.index.isin(faulty_df[faulty_df['sev_rank'] == k].index))]
-
-        rf = RandomForestClassifier(n_estimators=100, max_depth=10, random_state=42)
-        rf.fit(train[inv_8], train['fault_class'])
-        preds = rf.predict(test[inv_8])
-
-        test_faults = test[test['fault_class'] > 0]
-        preds_faults = rf.predict(test_faults[inv_8])
-        acc_faults = accuracy_score(test_faults['fault_class'], preds_faults)
-        acc_overall = accuracy_score(test['fault_class'], preds)
-        bal_acc = balanced_accuracy_score(test['fault_class'], preds)
-
-        regime = "Extrapolation (Weakest Incipient)" if k == 1 else ("Extrapolation (Strongest Catastrophic)" if k == 6 else "Interpolation")
-
+    for rank, test, predictions in severity_holdout(df):
+        correct = int((predictions == test["fault_class"]).sum())
         loso_results.append({
-            'Held_Out_Severity': f"Severity S_{k}",
-            'Regime': regime,
-            'Fault_Acc': acc_faults,
-            'Overall_Acc': acc_overall,
-            'Balanced_Acc': bal_acc,
-            'Fault_Samples': len(test_faults),
-            'Total_Samples': len(test)
+            "Rank": rank,
+            "Correct": correct,
+            "Fault_Acc": correct / len(test),
+            "Fault_Samples": len(test),
         })
-        print(f"S{k} ({regime:36s}) | Fault: {acc_faults*100:6.2f}% | Overall: {acc_overall*100:6.2f}% | BalAcc: {bal_acc*100:6.2f}%")
 
     df_loso = pd.DataFrame(loso_results)
-    df_loso.to_csv(PROJECT_ROOT / "reports" / "final_results" / "table4_loso_generalization.csv", index=False)
+    print(df_loso.to_string(index=False), flush=True)
+    df_loso.to_csv(OUTPUT_DIR / "table5_loso_generalization.csv", index=False)
 
     # -----------------------------------------------------------------------
     # 6. Joint Holdout Stress Test (Experiment C)
     # -----------------------------------------------------------------------
     print("\n" + "=" * 50)
-    print("5. JOINT PVT & SEVERITY HOLDOUT (EXPERIMENT C)")
+    print("5. JOINT PVT & SEVERITY HOLDOUT")
     print("=" * 50)
 
-    # Simultaneously withhold target corner AND severities S3, S4
-    joint_preds, joint_trues = [], []
-    for c in corners:
-        # Train on other corners, boundary severities only (rank != 3 and rank != 4)
-        train_pool = df[df['corner_id'] != c]
-        train_faulty = train_pool[train_pool['fault_class'] > 0].copy()
-        train_faulty['sev_rank'] = train_faulty.groupby('fault_class')['severity_value'].rank(method='dense').astype(int)
-        train_keep_idx = train_pool[(train_pool['fault_class'] == 0) | (~train_pool.index.isin(train_faulty[train_faulty['sev_rank'].isin([3, 4])].index))].index
-        train = train_pool.loc[train_keep_idx]
-
-        # Test on held-out corner strictly on intermediate severities S3, S4
-        test_corner = df[df['corner_id'] == c]
-        test_faulty = test_corner[test_corner['fault_class'] > 0].copy()
-        test_faulty['sev_rank'] = test_faulty.groupby('fault_class')['severity_value'].rank(method='dense').astype(int)
-        test_target_idx = test_faulty[test_faulty['sev_rank'].isin([3, 4])].index
-        test = test_corner.loc[test_target_idx]
-
-        rf = RandomForestClassifier(n_estimators=100, max_depth=10, random_state=42)
-        rf.fit(train[inv_8], train['fault_class'])
-        p = rf.predict(test[inv_8])
-        joint_preds.extend(p)
-        joint_trues.extend(test['fault_class'])
-
+    joint_trues, joint_preds, _ = joint_holdout_predictions(df, inv_8)
     exp_c_acc = accuracy_score(joint_trues, joint_preds)
-    exp_c_bal = balanced_accuracy_score(joint_trues, joint_preds)
-    print(f"Experiment C (Joint Corner + Intermediate Severity Holdout across {len(joint_trues)} samples):")
+    exp_c_bal = recall_score(
+        joint_trues, joint_preds, labels=np.unique(joint_trues), average="macro", zero_division=0
+    )
+    print(f"Joint corner and severity holdout across {len(joint_trues)} samples:")
     print(f"  Accuracy:          {exp_c_acc*100:.2f}%")
     print(f"  Balanced Accuracy: {exp_c_bal*100:.2f}%")
 
@@ -362,14 +253,14 @@ def main():
     ax5.set_title(f'Pooled Cross-PVT LOCO Confusion Matrix\n({n_corners} PVT Corners, {n_samples} SPICE Samples, Acc={res_full12["accuracy"]*100:.2f}%)', fontsize=11, pad=12)
     ax5.set_xlabel('Predicted Fault Class', fontsize=11)
     ax5.set_ylabel('Ground Truth Physical Class', fontsize=11)
-    save_fig_all(fig5, 'fig5_confusion_matrix.png')
+    save_figure(fig5, 'fig5_confusion_matrix.png')
     plt.close(fig5)
 
     # -----------------------------------------------------------------------
-    # 8. Reference Measurement Perturbation Study (Fig. 6)
+    # 8. Row-wise feature-noise study (conference Fig. 8)
     # -----------------------------------------------------------------------
     print("\n" + "=" * 50)
-    print("7. REFERENCE MEASUREMENT PERTURBATION SENSITIVITY")
+    print("7. ROW-WISE FEATURE NOISE SENSITIVITY")
     print("=" * 50)
 
     sigmas = [0.0, 0.01, 0.02, 0.03, 0.05, 0.07, 0.10, 0.12, 0.15]
@@ -382,7 +273,7 @@ def main():
         for col in inv_8:
             df_pert[col] = df_pert[col] * (1.0 + noise)
 
-        res_s = run_loco_eval(rf_fn, inv_8, df_pert)
+        res_s = run_loco_eval(rf_fn, df_pert, df_pert[inv_8])
         pert_records.append({
             'Noise_Sigma': s,
             'Accuracy': res_s['accuracy'],
@@ -392,18 +283,19 @@ def main():
         print(f"Noise sigma={s*100:4.1f}% | Acc: {res_s['accuracy']*100:6.2f}% | Worst Corner Floor: {res_s['corner_min']*100:5.2f}%")
 
     df_pert_res = pd.DataFrame(pert_records)
-    df_pert_res.to_csv(PROJECT_ROOT / "reports" / "final_results" / "reference_mismatch_sensitivity.csv", index=False)
+    df_pert_res.to_csv(OUTPUT_DIR / "feature_noise_sensitivity.csv", index=False)
 
     fig6, ax6 = plt.subplots(figsize=(7, 4.5))
     ax6.plot(df_pert_res['Noise_Sigma']*100, df_pert_res['Accuracy']*100, marker='o', color='#1f77b4', lw=2, label='Mean LOCO Accuracy')
     ax6.plot(df_pert_res['Noise_Sigma']*100, df_pert_res['Worst_Corner']*100, marker='s', color='#d62728', lw=2, linestyle='--', label='Worst-Corner Floor')
-    ax6.axhline(res_raw5['accuracy']*100, color='gray', linestyle=':', label=f'Raw Features Baseline ({res_raw5["accuracy"]*100:.1f}%)')
-    ax6.set_xlabel('Reference Measurement Perturbation / Error $\\sigma$ [%]', fontsize=11)
+    ax6.plot(df_pert_res["Noise_Sigma"] * 100, df_pert_res["Balanced_Acc"] * 100,
+             marker="^", color="#e87d20", lw=2, label="Balanced Accuracy")
+    ax6.set_xlabel('Row-wise Gaussian feature-noise SD (%)', fontsize=11)
     ax6.set_ylabel('Diagnostic Accuracy [%]', fontsize=11)
-    ax6.set_title(f'Diagnostic Tolerance to Reference Measurement Perturbations\n({n_corners} PVT Corners, {n_samples} Authentic SPICE Samples)', fontsize=11)
+    ax6.set_title('Row-wise feature noise with refitting at each level', fontsize=11)
     ax6.grid(True, linestyle='--', alpha=0.6)
     ax6.legend(frameon=True, loc='lower left')
-    save_fig_all(fig6, 'fig6_reference_mismatch_sensitivity.png')
+    save_figure(fig6, 'feature_noise_sensitivity.png')
     plt.close(fig6)
 
     # -----------------------------------------------------------------------
@@ -413,49 +305,11 @@ def main():
     print("8. TREE SHAP EXPLAINABILITY ANALYSIS")
     print("=" * 50)
     try:
-        import shap
-        rf_shap = RandomForestClassifier(n_estimators=100, max_depth=10, random_state=42)
-        rf_shap.fit(df[inv_12], df['fault_class'])
-        explainer = shap.TreeExplainer(rf_shap)
-        shap_values = explainer.shap_values(df[inv_12])
-
-        # Handle list of matrices (multi-class) vs 3D array
-        if isinstance(shap_values, list):
-            mean_abs_shap = np.mean([np.abs(sv).mean(axis=0) for sv in shap_values], axis=0)
-        else:
-            mean_abs_shap = np.abs(shap_values).mean(axis=(0, 2)) if shap_values.ndim == 3 else np.abs(shap_values).mean(axis=0)
-
-        shap_df = pd.DataFrame({
-            'Feature': inv_12,
-            'Mean_Abs_SHAP': mean_abs_shap
-        }).sort_values(by='Mean_Abs_SHAP', ascending=False).reset_index(drop=True)
-        shap_df['Rank'] = shap_df.index + 1
-        shap_df.to_csv(PROJECT_ROOT / "reports" / "final_results" / "table5_shap_importance.csv", index=False)
-        print("SHAP Global Ranking (Top 6):")
-        print(shap_df.head(6).to_string())
-
-        # Plot Fig 4a: Bar chart
-        fig4a, ax4a = plt.subplots(figsize=(7, 4.5))
-        sns.barplot(data=shap_df, x='Mean_Abs_SHAP', y='Feature', palette='viridis', ax=ax4a)
-        ax4a.set_title(f'Global Feature Importance via Tree SHAP\n(Evaluated on {n_samples} Samples across {n_corners} PVT Corners)', fontsize=11)
-        ax4a.set_xlabel('Mean |SHAP Value| (Impact on Model Decision)', fontsize=11)
-        save_fig_all(fig4a, 'fig4a_shap_summary.png')
-        plt.close(fig4a)
-
-        # Plot Fig 4b: Per-class stacked attribution if available
-        if isinstance(shap_values, list):
-            class_shap_matrix = np.array([np.abs(sv).mean(axis=0) for sv in shap_values]) # (5, 12)
-            fig4b, ax4b = plt.subplots(figsize=(8, 5))
-            df_class_shap = pd.DataFrame(class_shap_matrix, index=class_names, columns=inv_12).T
-            df_class_shap.plot(kind='barh', stacked=True, ax=ax4b, colormap='tab10')
-            ax4b.set_title('Per-Class SHAP Attribution Decomposition', fontsize=11)
-            ax4b.set_xlabel('Cumulative Mean |SHAP Value|', fontsize=11)
-            ax4b.legend(title='Fault Class', bbox_to_anchor=(1.05, 1), loc='upper left')
-            save_fig_all(fig4b, 'fig4b_shap_class_importance.png')
-            plt.close(fig4b)
-
-    except Exception as e:
-        print(f"  Notice: SHAP plot generation error: {e}")
+        save_shap_outputs(df, class_names)
+    except ModuleNotFoundError as exc:
+        if exc.name != "shap":
+            raise
+        print("Install shap to generate the attribution plots.")
 
     # -----------------------------------------------------------------------
     # 10. Generate Fig 1 (Dispersion Comparison) & Fig 2 (LOCO Accuracy Bars) & Fig 3 (Heatmap)
@@ -487,7 +341,7 @@ def main():
                      ha='center', va='bottom', fontsize=9.5, fontweight='bold', color='#a01e1e')
     for idx, rect in enumerate(rects2):
         h = rect.get_height()
-        txt = f'{h:.1f}%\n(0.0%*)' if idx == 0 else (f'{h:.1f}%' if h > 0 else '0.0%')
+        txt = f'{h:.1f}%\n({cv_inv_clean[idx]:.1f}% converged)' if idx == 0 else f'{h:.1f}%'
         ax1.annotate(txt, xy=(rect.get_x() + rect.get_width() / 2, max(h, 1)),
                      xytext=(0, 4), textcoords='offset points',
                      ha='center', va='bottom', fontsize=9.5, fontweight='bold', color='#1b6e1b')
@@ -499,7 +353,7 @@ def main():
     ax1.set_ylim(0, 230)
     ax1.legend(frameon=True, fontsize=10, loc='upper right')
     ax1.grid(True, linestyle='--', alpha=0.4, axis='y')
-    save_fig_all(fig1, 'fig1_feature_dispersion_comparison.png')
+    save_figure(fig1, 'healthy_feature_dispersion.png')
     plt.close(fig1)
 
     # Fig 2: Cross-PVT LOCO Accuracy comparison across models
@@ -527,7 +381,7 @@ def main():
     ax2.set_title(f'Cross-PVT LOCO Diagnostic Generalization Across Models\n({n_corners} Folds, {n_samples} Authentic SPICE Samples)', fontsize=11)
     ax2.legend(frameon=True, loc='lower right')
     ax2.grid(True, linestyle='--', alpha=0.5, axis='y')
-    save_fig_all(fig2, 'fig2_cross_pvt_loco_accuracy.png')
+    save_figure(fig2, 'loco_accuracy.png')
     plt.close(fig2)
 
     # Fig 3: RF PVT corner accuracy heatmap (3 panels for TT, FF, SS)
@@ -545,7 +399,7 @@ def main():
                 t_str = f"M{abs(t)}C" if t < 0 else f"{t}C"
                 v_str = f"{v:.1f}".replace('.', 'P') + 'V'
                 c_id = f"{p_name}_C_{t_str}_{v_str}"
-                grid[v_i, t_i] = rf_corner_dict.get(c_id, 1.0) * 100
+                grid[v_i, t_i] = rf_corner_dict[c_id] * 100
 
         ax = axes3[p_idx]
         sns.heatmap(grid, annot=True, fmt='.1f', cmap='Blues', vmin=90, vmax=100,
@@ -558,7 +412,7 @@ def main():
             ax.set_ylabel('Supply Voltage ($V_{DD}$)', fontsize=10)
 
     fig3.suptitle(f'Random Forest LOCO Accuracy across all 45 PVT Corners\n(Mean Acc = {res_full12["accuracy"]*100:.2f}%, Worst Floor = {res_full12["corner_min"]*100:.2f}%)', fontsize=12, y=1.03)
-    save_fig_all(fig3, 'fig3_rf_pvt_corner_heatmap.png')
+    save_figure(fig3, 'fig3_rf_pvt_corner_heatmap.png')
     plt.close(fig3)
 
     print("\n" + "=" * 70)

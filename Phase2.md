@@ -17,9 +17,9 @@
 
 ## 2. Manuscript evaluation
 
-The [paper](Research_paper.tex) compares Random Forest, HistGradientBoosting, Decision Tree, and Logistic Regression. In each of the 45 LOCO folds, the models train on 44 corners (1,320 rows) and test on the remaining corner (30 rows). The same four functional flags are included in each 12-input feature set. The raw set adds eight electrical measurements. The normalized set adds five ratios to a healthy reference and three internal ratios.
+The [INDIACom paper](INDIACom-2027/INDIACom-2027.pdf) compares Random Forest, HistGradientBoosting, Decision Tree, and Logistic Regression. In each of the 45 LOCO folds, the models train on 44 corners (1,320 rows) and test on the remaining corner (30 rows). The same four functional flags are included in each 12-input feature set. The raw set adds eight electrical measurements. The normalized set adds five ratios to a healthy reference and three internal ratios.
 
-The separate development pipeline in [src/ml_pipeline.py](src/ml_pipeline.py) also supports a nominal 80/20 split, Linear SVM, and a rule-based detector. Its saved models and aggregate summaries use the development feature sets and model settings. Historical 15-corner audit results are under [reports/audit](reports/audit/).
+The separate development pipeline in [src/ml_pipeline.py](src/ml_pipeline.py) also supports a nominal 80/20 split, Linear SVM, and a rule-based detector. Its saved models and summaries use the current LTspice dataset with the development feature sets and settings. Historical 15-corner audit results are under [reports/audit](reports/audit/), and the [analytical projection](data/sram_fault_dataset_45corner_analytical_archive.csv) is archived.
 
 ## 3. Reproduce the reported checks
 
@@ -37,12 +37,13 @@ The first command reproduces Table II from the CSV. The second also fits the Ran
 
 | Figure | What it shows |
 |---|---|
-| [Fig. 3](fig1_feature_dispersion_comparison.png) | Raw and normalized CVs for the 5 kΩ open on each access device. |
-| [Fig. 4](fig2_cross_pvt_loco_accuracy.png) | Pooled and worst-corner accuracy for the paper's four models. Random Forest gains 24.22 percentage points in pooled accuracy. |
-| [Fig. 5](fig3_rf_pvt_corner_heatmap.png) | Random Forest accuracy at the 45 held-out corners. The normalized set has a 90.00% worst-corner floor. |
-| [Fig. 8](fig4_shap_summary.png), [Fig. 9](fig4b_shap_class_importance.png) | Global and class-specific mean absolute Tree SHAP scores for the full-data Random Forest. |
+| [Fig. 3](INDIACom-2027/figures/fig1_feature_dispersion_comparison.png) | Raw and normalized CVs for the 5 kΩ open on each access device. |
+| [Fig. 4](INDIACom-2027/figures/fig3_rf_pvt_corner_heatmap.png) | Random Forest accuracy at the 45 held-out corners. The normalized set has a 90.00% worst-corner floor. |
+| [Fig. 5](INDIACom-2027/figures/fig5_confusion_matrix.png) | Confusion matrix for the pooled normalized Random Forest predictions. |
+| [Fig. 6](INDIACom-2027/figures/fig4_shap_summary.png), [Fig. 7](INDIACom-2027/figures/fig4b_shap_class_importance.png) | Global and class-specific mean absolute Tree SHAP scores. |
+| [Fig. 8](INDIACom-2027/figures/fig6_reference_mismatch_sensitivity.png) | Row-wise feature-noise experiment with refitting. |
 
-Root figures are the manuscript assets. Development plotting scripts may write their own figures or replace files with matching names. Use the reproduction script above to check metrics without regenerating publication figures.
+The paper uses figures in [INDIACom-2027/figures](INDIACom-2027/figures/). Legacy evaluations and development plots have separate output directories under `reports/experiments/`.
 
 ---
 
@@ -51,18 +52,20 @@ Root figures are the manuscript assets. Development plotting scripts may write t
 Use the reproduction script to check these benchmark results.
 
 ### 4.1 Feature Dispersion (Healthy Cells across 45 Corners)
-*(From Table II of the research paper; CV is $100s/\bar{x}$ using $n-1$ sample standard deviation)*
+Table II uses $100s/\bar{x}$, with sample standard deviation $s$.
 
-| Feature | Raw CV (%) | Normalized CV (%) | Dispersion Reduction | Healthy Converged (43 Corners)<br>Raw $\to$ Norm CV |
-|---|:---:|:---:|:---:|:---:|
-| **Hold SNM ($\text{SNM}_{\text{hold}}$)** | $12.40\%$ | **$0.00\%$** | **$100\%$ eliminated** | $12.31\% \to \mathbf{0.00\%}$ |
-| **Bitline Swing ($\Delta V_{\text{BL}}$)** | $38.50\%$ | **$0.00\%$** | **$100\%$ eliminated** | $38.83\% \to \mathbf{0.00\%}$ |
-| **Write Delay ($t_{\text{write}}$)** | $18.30\%$ | **$3.49\%$** | **$80.9\%$ reduction** | $18.53\% \to \mathbf{0.00\%}$ |
-| **Standby Current ($I_{\text{DDQ}}$)** | $197.59\%$ | **$111.80\%$** | **$43.4\%$ reduction** | $139.95\% \to \mathbf{0.00\%}$ |
-| **Read SNM ($\text{SNM}_{\text{read}}$)** | $22.10\%$ | **$15.25\%$** | **$31.0\%$ reduction** | $22.26\% \to \mathbf{15.61\%}$ |
+| Feature | All healthy rows (45)<br>Raw → normalized CV (%) | Marked converged (43)<br>Raw → normalized CV (%) |
+|---|:---:|:---:|
+| Hold SNM | 12.40 → 0.00 | 12.31 → 0.00 |
+| Bitline swing | 38.50 → 0.00 | 38.83 → 0.00 |
+| Write delay | 18.30 → 3.49 | 18.53 → 0.00 |
+| Sampled standby current | 197.59 → 111.80 | 139.95 → 0.00 |
+| Read SNM | 22.10 → 15.25 | 22.26 → 15.61 |
+
+The healthy targets and their matched references use the same deterministic settings. The stored healthy hold-SNM and bitline-swing ratios equal one across the grid, giving a CV of 0.00%. [Fig. 3](INDIACom-2027/figures/fig1_feature_dispersion_comparison.png) shows the dispersion that remains for the fixed 5 kΩ opens.
 
 ### 4.2 Classification Performance (Random Forest)
-*(From Table III of the research paper; standard deviations reflect population std with $\mathrm{ddof}=0$)*
+Table III compares all four classifiers. The RF fold standard deviations shown here use $\mathrm{ddof}=0$, as in Section IV-A.
 
 | Evaluation Protocol | Raw Features Accuracy | Normalized Feature Set | Generalization Gain | Worst-Corner Floor |
 |---|:---:|:---:|:---:|:---:|
@@ -75,16 +78,16 @@ On 1,327 rows marked converged, Random Forest scores 75.28% with raw features an
 
 ## 5. Manuscript and supporting results
 
-- [Research paper](Research_paper.tex) and [compiled PDF](SRAM_Research_paper.pdf) contain the circuit, dataset, evaluation, and limitations.
-- [Table III benchmark CSV](reports/final_results/table3_loco_benchmark.csv) records the four-model LOCO comparison. Table IV covers the Random Forest controls.
+- [INDIACom LaTeX source](INDIACom-2027/INDIACom-2027.tex) and [six-page PDF](INDIACom-2027/INDIACom-2027.pdf) contain the circuit, dataset, evaluation, and limitations.
+- [Table III benchmark CSV](reports/final_results/indiacom_table3_loco_benchmark.csv) records the four classifiers on the same LOCO folds. Logistic Regression uses training-fold standardization. Table IV covers the Random Forest controls.
 - Table V scores only faulty observations at held-out parameter ranks. The $S_1$ fold scores 200/225, or 88.89%. The joint corner and parameter holdout scores 446/450, or 99.11%.
-- Table VI reports class-specific and global Tree SHAP means from the fitted Random Forest.
+- Table VI reports the [35-deck LTspice timing pilot](reports/final_results/ltspice_timing_pilot.json).
 
 ## 6. Handover checklist
 
 - Reproduce Table II and the manuscript's Random Forest sensitivity checks from the saved dataset.
 - Regenerate the checkpoint report when the dataset or the stored benchmark summary changes.
-- Use the manuscript source, the compiled PDF, and the corresponding Overleaf archive for submission.
+- Use the anonymous INDIACom LaTeX source or six-page PDF for manuscript review.
 
 ---
 

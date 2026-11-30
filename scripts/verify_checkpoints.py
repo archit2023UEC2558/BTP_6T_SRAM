@@ -1,6 +1,7 @@
 """Regenerate the validation summary for the paper's 45-corner benchmark."""
 
 from pathlib import Path
+import re
 import sys
 from tempfile import TemporaryDirectory
 
@@ -18,9 +19,10 @@ from src.ml_pipeline import load_dataset
 from src.snm_extraction import lobe_sides
 from src.testbench_composer import compose_testbench
 from src.utils import load_cell_core
+from scripts.reproduce_manuscript_checks import DATASET, PAPER_BENCHMARK
 
 REPORT_PATH = ROOT / "reports" / "validation_checkpoints_report.md"
-BENCHMARK_PATH = ROOT / "reports" / "final_results" / "table3_loco_benchmark.csv"
+PAPER_SOURCE = ROOT / "INDIACom-2027" / "INDIACom-2027.tex"
 NOMINAL_CORNER = "TT_C_27C_1P0V"
 CORNERS = 45
 CONFIGURATIONS_PER_CORNER = 30
@@ -98,7 +100,7 @@ def check_dataset_integrity(data: pd.DataFrame):
     inf_count = int(np.isinf(data.select_dtypes(include=np.number)).sum().sum())
     duplicate_ids = int(data["sample_id"].duplicated().sum())
     converged = data["converged"].eq(1)
-    passed = (
+    passed = bool(
         len(counts) == CORNERS
         and counts.eq(CONFIGURATIONS_PER_CORNER).all()
         and len(data.columns) == 34
@@ -129,16 +131,28 @@ def check_split_overlap(data: pd.DataFrame):
         test_ids = set(data.loc[held_out, "sample_id"])
         overlaps.append(len(train_ids & test_ids))
     loco_overlap = sum(overlaps)
-    return nominal_overlap == loco_overlap == 0, {
+    nominal_export = pd.read_csv(DATASET.with_stem(f"{DATASET.stem}_indist"))
+    other_export = pd.read_csv(DATASET.with_stem(f"{DATASET.stem}_ood"))
+    recombined = pd.concat([nominal_export, other_export], ignore_index=True)
+    split_match = (
+        len(nominal_export) == CONFIGURATIONS_PER_CORNER
+        and nominal_export["corner_id"].eq(NOMINAL_CORNER).all()
+        and other_export["corner_id"].ne(NOMINAL_CORNER).all()
+        and data.sort_values("sample_id").reset_index(drop=True).equals(
+            recombined.sort_values("sample_id").reset_index(drop=True)
+        )
+    )
+    return nominal_overlap == loco_overlap == 0 and split_match, {
         "Nominal split train and test rows": f"{len(train)}, {len(test)}",
         "Nominal split sample ID overlap": nominal_overlap,
         "LOCO folds checked": len(overlaps),
         "Total LOCO sample ID overlap": loco_overlap,
+        "Canonical CSV equals the recombined exports": "Yes" if split_match else "No",
     }
 
 
 def check_paper_results():
-    summary = pd.read_csv(BENCHMARK_PATH).set_index("Model")
+    summary = pd.read_csv(PAPER_BENCHMARK).set_index("Model")
     if not summary.index.is_unique or set(summary.index) != set(PAPER_MODELS):
         return False, {"Models found": ", ".join(summary.index)}
     gain = 100 * (summary["Inv_Acc"] - summary["Raw_Acc"])
@@ -147,9 +161,17 @@ def check_paper_results():
         and np.allclose(summary["Gain_Pct"], gain)
         and summary["Perfect_Corners"].str.endswith(f"/{CORNERS}").all()
     )
-    details = {"Source": "[Stored Table III results](final_results/table3_loco_benchmark.csv)"}
+    body = PAPER_SOURCE.read_text(encoding="utf-8").split(r"\label{tab:loco}", 1)[1].split(r"\end{table}", 1)[0]
+    source_names = {"HistGradientBoosting": "HistGB"}
+    details = {"Source": f"[Current Table III results](final_results/{PAPER_BENCHMARK.name})"}
     for model in PAPER_MODELS:
         row = summary.loc[model]
+        label = source_names.get(model, model)
+        entry = re.search(rf"^{re.escape(label)}\s*&([^\n]+)", body, re.M | re.I)
+        expected = [f"{100 * row[key]:.2f}" for key in ("Raw_Acc", "Inv_Acc", "Raw_Min", "Inv_Min")]
+        expected.append(f"{gain[model]:+.2f}")
+        printed = re.findall(r"[+-]?\d+\.\d+", entry[1]) if entry else []
+        passed = passed and printed == expected
         details[model] = (
             f"Raw {row['Raw_Acc']:.2%}, normalized {row['Inv_Acc']:.2%}, "
             f"gain {gain[model]:+.2f} pp, worst corner {row['Raw_Min']:.2%} to {row['Inv_Min']:.2%}"
@@ -161,7 +183,7 @@ def main() -> int:
     data = load_dataset()
     checks = [
         ("Nominal healthy observation", check_healthy_cell(data)),
-        ("Synthetic SNM extraction", check_snm_extraction()),
+        ("Analytic SNM extraction check", check_snm_extraction()),
         ("Fault deck assembly", check_fault_deck_assembly()),
         ("Development baseline sanity", check_baseline_sanity(data)),
         ("Dataset completeness", check_dataset_integrity(data)),
@@ -169,10 +191,10 @@ def main() -> int:
         ("Stored paper result consistency", check_paper_results()),
     ]
     lines = [
-        "# Validation checkpoints for the 45-corner benchmark",
+        "# Validation checkpoints for the INDIACom 45-corner benchmark",
         "",
         "Regenerate this report with the [checkpoint script](../scripts/verify_checkpoints.py).",
-        "The checks use saved data and assemble nominal testbenches in a temporary directory.",
+        "The checks use the [INDIACom paper](../INDIACom-2027/INDIACom-2027.pdf), saved data, and nominal testbenches assembled in a temporary directory.",
         "",
         "| Checkpoint | Outcome |",
         "|---|---|",
@@ -188,7 +210,7 @@ def main() -> int:
     lines.extend([
         "",
         "Use the [manuscript reproduction script](../scripts/reproduce_manuscript_checks.py)",
-        "to recompute dispersion, Random Forest sensitivity results and SHAP values.",
+        "to recompute dispersion, the four-classifier benchmark, Random Forest sensitivity results, and SHAP values.",
         "",
     ])
     REPORT_PATH.parent.mkdir(parents=True, exist_ok=True)

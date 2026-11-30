@@ -3,7 +3,7 @@
 - **Project.** BTP — Automated SRAM Fault Injection & Diagnosis.
 - **Circuit.** 180 nm 6T SRAM with generic Level-1 models in LTspice.
 - **Dataset.** 1,350 configuration–corner observations across 45 PVT corners. The 34-column CSV stores finite values, including numerical fallbacks.
-- **Models.** The paper benchmarks Random Forest, HistGradientBoosting, Decision Tree, and Logistic Regression.
+- **Models.** The INDIACom paper benchmarks Random Forest, HistGradientBoosting, Decision Tree, and Logistic Regression. [Anonymous PDF](INDIACom-2027/INDIACom-2027.pdf) · [LaTeX source](INDIACom-2027/INDIACom-2027.tex)
 - **Random Forest LOCO.** Pooled accuracy rises from 75.11% to 99.33%, a gain of 24.22 percentage points. Worst-corner accuracy rises from 50.00% to 90.00%.
 
 ---
@@ -17,7 +17,7 @@ This repository contains an end-to-end automated framework for:
 4. Extracting raw dynamic/static features and computing reference-normalized features using a separately simulated healthy cell at the same corner.
 5. Comparing the four manuscript classifiers and keeping the development pipeline available for the historical Linear SVM and rule-based experiments.
 6. Evaluating cross-PVT generalization with leave-one-corner-out (LOCO) folds over all 45 corners and separate fault-parameter holdouts.
-7. Conducting data policy sensitivity audits and generating publication-ready figures.
+7. Reproducing the conference checks and generating separate development plots.
 
 ```
        +----------------------------+
@@ -41,7 +41,7 @@ This repository contains an end-to-end automated framework for:
                      +----------------------------------+
                                       |
                      [ src/simulation_runner.py ]
-                        (Multi-Threaded LTspice)
+                        (Headless LTspice Jobs)
                                       |
                      +----------------------------------+
                      | Raw Waveforms (.raw) & Logs (.log)|
@@ -91,19 +91,21 @@ btp-sram-fault-diagnosis/
 │   ├── utils.py                         # File I/O helpers (load_cell_core, save_cell_core)
 │   ├── fault_injection.py               # Fault injection algorithms (Open, Bridge, Vth Drift)
 │   ├── testbench_composer.py            # Netlist assembly, PVT parameterization, core duplication
-│   ├── simulation_runner.py             # Multi-threaded direct batch runner, DC integrity validation
+│   ├── simulation_runner.py             # LTspice batch runner and DC integrity checks
 │   ├── snm_extraction.py                # Pure NumPy largest inscribed square search (Hold & Read)
 │   ├── feature_extractor.py             # Dynamic timing, differential voltage, IDDQ & SNM extraction
 │   ├── generate_dataset.py              # Full 45-corner dataset generation orchestrator
 │   ├── baseline_detector.py             # Non-ML 3-sigma statistical baseline classifier
 │   ├── ml_pipeline.py                   # Classical ML models, Standard Split, and LOCO protocols
-│   └── cross_pvt_analysis.py            # Feature spread analysis and publication-ready figures
+│   └── cross_pvt_analysis.py            # Development feature-spread and LOCO plots
 ├── models/                              # 20 development-pipeline pickles from two feature sets and two protocols
 ├── data/
 │   ├── sram_fault_dataset.csv           # Master complete dataset (1350 rows x 34 cols, 0 NaNs)
 │   ├── sram_fault_dataset_indist.csv    # In-distribution nominal dataset (30 rows, TT, 1.0V, 27°C)
 │   ├── sram_fault_dataset_ood.csv       # Non-nominal export (1320 rows across 44 corners)
+│   ├── sram_fault_dataset_45corner_analytical_archive.csv  # Read-only analytical projection
 │   └── demo_features/                   # Transient and SNM benchmark demonstration outputs
+├── INDIACom-2027/                       # Anonymous paper and its eight figures
 ├── logs/
 │   ├── convergence_flags.csv            # Earlier target warning log
 │   └── ref_sim_flags_FF.csv              # Example process-specific reference warning log
@@ -111,20 +113,20 @@ btp-sram-fault-diagnosis/
 │   ├── final_results/
 │   │   ├── comparison_table.csv         # Development-pipeline evaluation across protocols
 │   │   ├── loco_summary.csv             # Development-pipeline LOCO summary
-│   │   ├── table3_loco_benchmark.csv    # Four-model manuscript summary
+│   │   ├── indiacom_table3_loco_benchmark.csv  # Four-model conference summary
 │   │   ├── feature_spread_comparison.csv# Development dispersion output
 │   │   └── fault_feature_spread.csv     # Per-fault-class CV dispersion metrics
 │   ├── figures/
 │   │   ├── fig1_feature_dispersion_comparison.png  # Development copy of the dispersion plot
 │   │   ├── fig1b_fault_dispersion.png              # Cross-corner CV bar plots across fault classes
-│   │   ├── fig2_cross_pvt_loco_accuracy.png        # Bar chart comparing Raw vs Invariant (LOCO)
 │   │   ├── fig3_rf_pvt_corner_heatmap.png          # Per-corner Random Forest accuracy heatmap
 │   │   └── fig3b_rf_grid.png                       # 3x5 voltage-temperature grid heatmap
+│   ├── experiments/                    # Output directory for independent reruns
 │   └── audit/                           # Data policy sensitivity analysis
 │       ├── dataset_clean_main.csv       # 428-row dataset (excluding 22 waveform timeouts)
 │       ├── dataset_clean_strict.csv     # 302-row dataset (strictly converged==1)
 │       ├── excluded_rows.csv            # Breakdown of excluded simulation rows
-│       ├── nonconverged_by_reason.csv   # Failure taxonomy breakdown
+│       ├── nonconverged_by_reason.csv   # Historical failure taxonomy breakdown
 │       ├── loco_summary_original_450.csv # Historical 15-corner summary
 │       ├── final_comparison_table.csv   # Historical LOCO comparison across row policies
 │       └── final_comparison_figure.png  # Accuracy progression across dataset policies
@@ -133,10 +135,10 @@ btp-sram-fault-diagnosis/
 │   ├── verify_checkpoints.py            # Regenerate the 45-corner validation report
 │   ├── verify_dataset_physics.py        # Exploratory feature summaries
 │   ├── apply_row_policy.py              # Filters dataset by simulation validity policies
-│   ├── audit_nonconverged.py            # Deep-dive log parser for non-monotonic/timeout decks
+│   ├── audit_nonconverged.py            # Compare row flags with available logs under reports/experiments/
 │   ├── make_final_comparison.py         # Historical 15-corner comparative aggregator
-│   ├── redraw_fig1_faults.py            # Re-draws Fig 1b fault-level dispersion
-│   ├── redraw_fig3_grid.py              # Re-draws Fig 3b voltage-temperature grid
+│   ├── redraw_fig1_faults.py            # Exploratory fault-level dispersion plot
+│   ├── redraw_fig3_grid.py              # Exploratory voltage-temperature heatmap
 │   ├── demo_feature_extraction.py       # 25-sim symmetric dynamic benchmark
 │   └── demo_snm_features.py             # Butterfly-curve Hold & Read SNM demonstration
 ├── tests/                               # Python and LTspice integration tests
@@ -144,7 +146,7 @@ btp-sram-fault-diagnosis/
 │   └── snm_manual_check/
 │       └── results.md                   # Golden validation measurements & GUI cross-checks
 ├── Phase2.md                            # Comprehensive Phase 2 handover specification
-├── config.example.yaml                  # Template for local LTspice path configuration
+├── config.example.yaml                  # Template for local LTspice path and 45-corner PVT config
 ├── pytest.ini                           # Test suite configuration
 └── README.md                            # Quickstart & user documentation
 ```
@@ -201,7 +203,7 @@ Cqb Q  0 1fF
 
 At an affected PMOS, increasing $|V_{\mathrm{TO}}|$ makes $V_{\mathrm{TO}}$ more negative.
 
-## 5. PVT Simulation Engine & Multi-Threading
+## 5. PVT Simulation and Batch Execution
 
 
 ### 5.1 PVT Sweep Grid (45 Corners)
@@ -221,8 +223,11 @@ At an affected PMOS, increasing $|V_{\mathrm{TO}}|$ makes $V_{\mathrm{TO}}$ more
 4. SNM DC sweep range (`.dc V5 0 <vdd> 1m`).
 5. Injects `.temp <T>` directive.
 
-### 5.3 Direct Process Runner & Race Condition Resolution
-PyLTSpice's default `SimRunner.run_now()` exhibits file collision errors on Windows when multiple Python threads access shared deck files. To solve this, [`src/simulation_runner.py`](src/simulation_runner.py) directly invokes headless LTspice processes (`LTspice.exe -b -ascii <unique_deck>`). The dataset generator supports pruning intermediate waveform files.
+### 5.3 LTspice Batch Runner
+
+The [runner](src/simulation_runner.py) dispatches independent LTspice processes with distinct per-deck output filenames. The dataset generator defaults to eight workers and supports serial dispatch with `--workers 1`. It can prune intermediate waveform files after extraction.
+
+The INDIACom draft reports a 35-deck nominal-corner timing pilot. One worker had the lowest median batch time at 52.11 s. The eight-worker median was 81.82 s. [Timing results](reports/final_results/ltspice_timing_pilot.json)
 
 ---
 
@@ -260,7 +265,7 @@ At TT, 1.0 V, and 27 °C, the stored healthy row gives a 224.8 mV mean bitline d
 
 ### 7.3 Fault signatures and numerical fallbacks
 
-Series resistance changes the access path, a bridge couples the storage nodes, and threshold-magnitude shifts alter storage or access device drive. The benchmark measures timing, swing, current, and SNM responses to these injections. Interpret very long delays and zero SNM alongside the row flags and the fallback policy in Section IV-C of the manuscript.
+Series resistance changes the access path, a bridge couples the storage nodes, and threshold-magnitude shifts alter storage or access device drive. The benchmark measures timing, swing, current, and SNM responses to these injections. Interpret very long delays and zero SNM alongside the row flags and the fallback policy in Section II-D of the INDIACom paper.
 
 ### 7.4 Dispersion Reduction Across 45 PVT Corners
 Table II compares sample CVs before and after normalization against the matched simulated references. The fixed-open columns use rows marked converged for each injection site.
@@ -280,28 +285,26 @@ Table II compares sample CVs before and after normalization against the matched 
 
 ### 8.1 Development pipeline and historical audit
 
-[src/ml_pipeline.py](src/ml_pipeline.py) supports a nominal 80/20 split and LOCO on the supplied dataset. It runs Random Forest, HistGradientBoosting, Logistic Regression, Linear SVM, and a rule-based detector with its development feature sets. The 20 saved pickles correspond to five development models, two feature sets, and two protocols. The development comparison and LOCO summary files use those settings.
+[src/ml_pipeline.py](src/ml_pipeline.py) supports a nominal 80/20 split and LOCO on the supplied dataset. It runs Random Forest, HistGradientBoosting, Logistic Regression, Linear SVM, and a rule-based detector with its development feature sets. The 20 saved pickles and development summaries are fitted or scored from the current LTspice dataset. Each saved LOCO model represents the first sorted fold.
 
-The [historical 15-corner audit](reports/audit/final_comparison_table.csv) compares the original 450-row dataset with the 428- and 302-row subsets. Its original summary is preserved in [loco_summary_original_450.csv](reports/audit/loco_summary_original_450.csv).
+The [historical 15-corner audit](reports/audit/final_comparison_table.csv) compares the original 450-row dataset with the 428- and 302-row subsets. Its original summary is preserved in [loco_summary_original_450.csv](reports/audit/loco_summary_original_450.csv). The [analytical projection](data/sram_fault_dataset_45corner_analytical_archive.csv) is a read-only historical snapshot.
 
 ### 8.2 Manuscript benchmark across 45 corners
 Iteratively trains on 44 corners ($1,320$ samples) and tests on 1 held-out corner ($30$ samples) across all 45 PVT corners (1,350 evaluations):
 
-#### [Saved Table III benchmark results](reports/final_results/table3_loco_benchmark.csv)
-*(Corresponds to Table III in the research paper; standard deviations reflect population standard deviation with $\mathrm{ddof}=0$)*
-
-| Model Architecture | Raw Features Accuracy<br>(Mean $\pm$ Std) [Min, Max] | Normalized Feature Set<br>(Mean $\pm$ Std) [Min, Max] | Generalization<br>Gain (pp) | Worst-Corner Floor<br>(Raw $\to$ Normalized) |
-|---|:---:|:---:|:---:|:---:|
-| **Random Forest** | $75.11\% \pm 14.15\%$ [50.0%, 96.7%] | **$99.33\% \pm 1.94\%$** [**90.0%**, 100.0%] | **$+24.22\,\text{pp}$** | $50.00\% \to \mathbf{90.00\%}$ *(39/45 perfect corners)* |
-| **HistGradientBoosting** | $77.56\% \pm 15.21\%$ [40.0%, 100.0%] | **$99.41\% \pm 2.14\%$** [**86.7%**, 100.0%] | **$+21.85\,\text{pp}$** | $40.00\% \to \mathbf{86.67\%}$ *(40/45 perfect corners)* |
-| **Decision Tree** | $73.56\% \pm 12.42\%$ [36.7%, 96.7%] | **$98.44\% \pm 5.60\%$** [**63.3%**, 100.0%] | **$+24.89\,\text{pp}$** | $36.67\% \to \mathbf{63.33\%}$ |
-| **Logistic Regression** | $80.59\% \pm 9.14\%$ [60.0%, 96.7%] | **$86.89\% \pm 7.08\%$** [**60.0%**, 96.7%] | **$+6.30\,\text{pp}$** | $60.00\% \to \mathbf{60.00\%}$ |
+#### [Saved Table III benchmark results](reports/final_results/indiacom_table3_loco_benchmark.csv)
+| Classifier | Pooled raw (%) | Pooled normalized (%) | Worst raw (%) | Worst normalized (%) | Gain (pp) |
+|---|---:|---:|---:|---:|---:|
+| Random Forest | 75.11 | 99.33 | 50.00 | **90.00** | +24.22 |
+| HistGradientBoosting | 77.56 | **99.41** | 40.00 | 86.67 | +21.85 |
+| Decision Tree | 73.56 | 98.44 | 36.67 | 63.33 | +24.89 |
+| Logistic Regression | 75.63 | 86.22 | 40.00 | 63.33 | +10.59 |
 
 
 The manuscript compares two 12-input sets with the same four status flags. The raw set adds eight electrical measurements. The normalized set adds five ratios to the matched healthy reference and three internal ratios.
 
-- **Table IV.** For Random Forest, the eight ratios alone give 99.48% LOCO accuracy and a 90.00% worst-corner accuracy. Electrical features can carry fallback or functional-failure information.
-- **Table V.** The leave-one-severity-out (LOSO) experiment holds out parameter ranks and scores faulty observations. $S_1$ yields 200/225 (88.89%), and the weakest tested opens score 69/90 (76.67%). The joint corner and parameter holdout yields 446/450 (99.11%).
+- **Table IV.** For Random Forest, the eight ratios alone give 99.48% LOCO accuracy and a 90.00% worst-corner accuracy. The first five matched controls fix `max_features=2`, whereas the eight-ratio, 12-input, and four-flag rows use square-root feature sampling. Electrical features can carry fallback or functional-failure information.
+- **Table V.** The leave-one-severity-out (LOSO) experiment uses the eight ratio features, holds out parameter ranks, and scores faulty observations. $S_1$ yields 200/225 (88.89%), and the weakest tested opens score 69/90 (76.67%). The joint corner and parameter holdout (also with eight ratios) yields 446/450 (99.11%).
 
 ### 8.3 Sensitivity to simulation row flags
 
@@ -310,7 +313,7 @@ Filtering out the 23 rows marked nonconverged before splitting leaves 1,327 rows
 Recompute these checks with [reproduce_manuscript_checks.py](scripts/reproduce_manuscript_checks.py) using `--rf`.
 
 ### 8.4 Explainability & Feature Attribution via TreeExplainer SHAP
-Table VI reports mean absolute Tree SHAP values for the Random Forest fitted on all 1,350 rows with the normalized input set. The global value averages over rows and all five class outputs.
+Section V-A and Figs. 6–7 report mean absolute Tree SHAP values for the Random Forest fitted on all 1,350 rows with the normalized input set. The global value averages over rows and all five class outputs. Table VI reports the separate [35-deck LTspice timing pilot](reports/final_results/ltspice_timing_pilot.json).
 
 #### [Global Tree SHAP values](reports/final_results/table5_shap_importance.csv)
 1. **`t_write_norm`** (0.0789). Ranks first globally.
@@ -325,18 +328,18 @@ Table VI reports mean absolute Tree SHAP values for the Random Forest fitted on 
 
 ## 9. Manuscript figures
 
-The manuscript uses the root-level figures below. Artifacts in [reports/figures](reports/figures/) and [reports/audit](reports/audit/) also include development figures.
+The INDIACom figures are stored with the [conference source](INDIACom-2027/INDIACom-2027.tex). Independent rerun scripts write under `reports/experiments/`.
 
 | Paper figure | Asset and content |
 |---|---|
-| 1 | [SRAM schematic](6T_SRAM_LTSPICE.jpg) |
-| 2 | [Nominal hold butterfly curve and inscribed squares](snm_butterfly_diagram.png) |
-| 3 | [Cross-corner CV for the fixed 5 kΩ opens](fig1_feature_dispersion_comparison.png) |
-| 4 | [Pooled and worst-corner LOCO accuracy for four models](fig2_cross_pvt_loco_accuracy.png) |
-| 5 | [Random Forest accuracy at 45 held-out corners](fig3_rf_pvt_corner_heatmap.png) |
-| 6 | [Pooled LOCO confusion matrix](fig5_confusion_matrix.png) |
-| 7 | [Row-wise feature perturbation and refitting](fig6_reference_mismatch_sensitivity.png) |
-| 8, 9 | [Global](fig4_shap_summary.png) and [per-class](fig4b_shap_class_importance.png) Tree SHAP |
+| 1 | [SRAM schematic](INDIACom-2027/figures/6T_SRAM_LTSPICE.jpg) |
+| 2 | [Nominal hold butterfly curve and inscribed squares](INDIACom-2027/figures/snm_butterfly_diagram.png) |
+| 3 | [Cross-corner CV for the fixed 5 kΩ opens](INDIACom-2027/figures/fig1_feature_dispersion_comparison.png) |
+| 4 | [Random Forest accuracy at 45 held-out corners](INDIACom-2027/figures/fig3_rf_pvt_corner_heatmap.png) |
+| 5 | [Pooled LOCO confusion matrix](INDIACom-2027/figures/fig5_confusion_matrix.png) |
+| 6 | [Global Tree SHAP](INDIACom-2027/figures/fig4_shap_summary.png) |
+| 7 | [Per-class Tree SHAP](INDIACom-2027/figures/fig4b_shap_class_importance.png) |
+| 8 | [Row-wise feature perturbation and refitting](INDIACom-2027/figures/fig6_reference_mismatch_sensitivity.png) |
 
 ## 10. Automated checks
 

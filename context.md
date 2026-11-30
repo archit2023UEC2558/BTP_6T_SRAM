@@ -20,8 +20,8 @@
   3. **Debasish Dhungana** — Roll No: `2023UEC2571`
   4. **Vansh Singh** — Roll No: `2023UEC2550`
 - **Academic Milestone:**  
-  Mid-Semester Evaluation (BTP Phase 1 / Mid-Sem Review, September–October 2026)
-- **Manuscript:** [Reference-Normalized Parametric Fault Diagnosis Across PVT Corners in 6T SRAM Cells](Research_paper.tex).
+  Final Year B.Tech Project (BTP Phase 2 / INDIACom 2027 Conference Submission, 2026–2027)
+- **Manuscript.** [INDIACom 2027 source](INDIACom-2027/INDIACom-2027.tex) and [anonymous six-page PDF](INDIACom-2027/INDIACom-2027.pdf).
 - **Benchmark history:** The initial mid-semester comparison used 15 voltage-temperature corners. The manuscript uses 45 process-voltage-temperature corners.
 
 ---
@@ -60,7 +60,7 @@ Faults are programmatically injected into SPICE netlists via pure text replaceme
 | Class | Fault Name | Physical Root Cause | SPICE Netlist Injection Mechanism | Injected Severity Sweep |
 |:---:|---|---|---|---|
 | **0** | **Healthy (Baseline)** | Nominal defect-free cell | None (Baseline reference netlist) | Nominal |
-| **1** | **Resistive Open** | Contact/via void in access path | Series resistor `Rfault` inserted at $M_5$ or $M_6$ source/drain node | $200\,\Omega, 500\,\Omega, 1\,\text{k}\Omega, 2\,\text{k}\Omega, 5\,\text{k}\Omega, 10\,\text{k}\Omega$ |
+| **1** | **Resistive Open** | Contact/via void in access path | Series resistor `Rfault` inserted at $M_5$ (`BL`) or $M_6$ (`BLB`) bitline-side terminal | $200\,\Omega, 500\,\Omega, 1\,\text{k}\Omega, 2\,\text{k}\Omega, 5\,\text{k}\Omega, 10\,\text{k}\Omega$ |
 | **2** | **$Q \leftrightarrow \overline{Q}$ Bridging** | Particle bridging between storage nodes | Parallel resistor `Rbridge` inserted across nodes $Q$ and $Q_b$ | $500\,\Omega, 1\,\text{k}\Omega, 2\,\text{k}\Omega, 5\,\text{k}\Omega, 10\,\text{k}\Omega$ |
 | **3** | **$V_{\text{th}}$ Drift (Storage)** | NBTI/HCI aging on cross-coupled latch | Override `.model` parameter `VTO` on $M_1$–$M_4$ | Increase $\lvert V_{\mathrm{TO}}\rvert$ by 5%, 10%, 15%, 20%, 25%, or 30% |
 | **4** | **$V_{\text{th}}$ Drift (Access)** | HCI degradation on pass-gates | Override `.model` parameter `VTO` on $M_5/M_6$ | Increase $\lvert V_{\mathrm{TO}}\rvert$ by 5%, 10%, 15%, 20%, 25%, or 30% |
@@ -115,20 +115,21 @@ For the 5 kΩ opens, Table II reports lower write-delay and bitline-swing CVs af
 
 ## 7. Manuscript benchmark
 
-Each LOCO fold trains on 44 corners and tests on one corner. The paper compares Random Forest, HistGradientBoosting, Decision Tree, and Logistic Regression. The [Table III results](reports/final_results/table3_loco_benchmark.csv) use the 1,350 rows and the paper's two 12-input feature sets.
+Each LOCO fold trains on 44 corners and tests on one corner. The paper compares Random Forest, HistGradientBoosting, Decision Tree, and Logistic Regression. The [Table III results](reports/final_results/indiacom_table3_loco_benchmark.csv) use the 1,350 rows and the paper's two 12-input feature sets. Logistic Regression fits a standardizer on each training fold for both input sets.
 
 For Random Forest, pooled accuracy rises from 75.11% to 99.33% and worst-corner accuracy from 50.00% to 90.00%. On the 1,327 rows marked converged, the raw and normalized models score 75.28% and 99.70%. Omitting the entire corner containing the flagged healthy read-SNM zero gives 99.32% for the normalized model over 44 corners.
 
 ## 8. Development and manuscript artifacts
 
-The [mid-semester presentation guide](reports/BTP_Mid_Semester_Presentation_Guide.md) and [historical 15-corner audit](reports/audit/final_comparison_table.csv) document the earlier milestone. The manuscript and [reproduction script](scripts/reproduce_manuscript_checks.py) document the 45-corner benchmark and its sensitivity checks. The additional development classifiers and nominal split belong to [the development pipeline](src/ml_pipeline.py).
+The [INDIACom manuscript](INDIACom-2027/INDIACom-2027.tex) and [reproduction script](scripts/reproduce_manuscript_checks.py) document the 45-corner benchmark and its sensitivity checks. The additional classifiers and nominal split belong to [the development pipeline](src/ml_pipeline.py). The [analytical projection](data/sram_fault_dataset_45corner_analytical_archive.csv) is a read-only archive. Legacy reruns write under `reports/experiments/`.
 
 ---
 
 ## 9. Manuscript figures and references
 
-- [Fig. 1](6T_SRAM_LTSPICE.jpg) shows the healthy 6T cell.
-- [Fig. 2](snm_butterfly_diagram.png) shows the nominal healthy hold butterfly curve.
-- [Fig. 3](fig1_feature_dispersion_comparison.png) compares CVs for the 5 kΩ opens on M5 and M6.
-- [Fig. 5](fig3_rf_pvt_corner_heatmap.png) shows the 45 held-out corners.
-- The [manuscript](Research_paper.tex) lists the full bibliography and includes the other evaluation figures.
+- [Fig. 1](INDIACom-2027/figures/6T_SRAM_LTSPICE.jpg) shows the healthy 6T cell.
+- [Fig. 2](INDIACom-2027/figures/snm_butterfly_diagram.png) shows the nominal healthy hold butterfly curve.
+- [Fig. 3](INDIACom-2027/figures/fig1_feature_dispersion_comparison.png) compares CVs for the 5 kΩ opens on M5 and M6.
+- [Fig. 4](INDIACom-2027/figures/fig3_rf_pvt_corner_heatmap.png) shows the 45 held-out corners.
+- [Fig. 5](INDIACom-2027/figures/fig5_confusion_matrix.png) shows the RF confusion matrix. [Fig. 6](INDIACom-2027/figures/fig4_shap_summary.png) and [Fig. 7](INDIACom-2027/figures/fig4b_shap_class_importance.png) show Tree SHAP attributions. [Fig. 8](INDIACom-2027/figures/fig6_reference_mismatch_sensitivity.png) shows the feature-noise experiment.
+- Table VI reports the [LTspice timing pilot](reports/final_results/ltspice_timing_pilot.json).
